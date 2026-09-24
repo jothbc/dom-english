@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Dom English</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Dom English</h1>
+        <p class="sub">PT → EN no navegador</p>
+      </header>
+
+      <label class="field" for="quota">
+        Palavras por dia
+        <span class="range-row">
+          <input
+            id="quota"
+            type="range"
+            min="1"
+            max="15"
+            step="1"
+            value="5"
+          />
+          <output id="quotaValue" for="quota">5</output>
+        </span>
+      </label>
+
+      <p class="hint">
+        A cota define quantas palavras do dia podem ser destacadas nas páginas.
+        Status (learning / learned / reinforce) é salvo só neste navegador.
+      </p>
+
+      <section>
+        <h2>Hoje</h2>
+        <ul id="todayList" class="list"></ul>
+      </section>
+
+      <footer>
+        <span id="statusMsg"></span>
+      </footer>
+    </main>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

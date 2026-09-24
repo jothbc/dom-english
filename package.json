@@ -1,0 +1,16 @@
+{
+  "name": "dom-english",
+  "version": "1.0.0",
+  "description": "Chrome MV3 extension — highlight Portuguese words with English equivalents while browsing",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "watch": "node scripts/build.mjs --watch"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.0.287",
+    "esbuild": "^0.24.2",
+    "typescript": "^5.7.2"
+  }
+}
