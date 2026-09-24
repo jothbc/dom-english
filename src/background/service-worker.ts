@@ -1,40 +1,103 @@
 /**
- * MV3 service worker — keeps storage defaults warm and answers ping from popup.
+ * MV3 service worker — storage defaults, Ollama theme packs, messaging.
  */
 import {
-  DEFAULT_DAILY_QUOTA,
-  type StorageData,
-} from "../shared/types.js";
+  applyThemePack,
+  effectiveTheme,
+  ensureStorageDefaults,
+  loadStorage,
+  needsThemePackRefresh,
+} from "../shared/storage.js";
+import {
+  generateThemePack,
+  testOllamaConnection,
+} from "../shared/ollama.js";
 
-chrome.runtime.onInstalled.addListener(async () => {
-  const current = await chrome.storage.local.get([
-    "dailyQuota",
-    "wordStates",
-    "lastDayKey",
-    "wordsShownToday",
-  ]);
-  const patch: Partial<StorageData> = {};
-  if (typeof current.dailyQuota !== "number") {
-    patch.dailyQuota = DEFAULT_DAILY_QUOTA;
-  }
-  if (!current.wordStates || typeof current.wordStates !== "object") {
-    patch.wordStates = {};
-  }
-  if (typeof current.lastDayKey !== "string") {
-    patch.lastDayKey = "";
-  }
-  if (!Array.isArray(current.wordsShownToday)) {
-    patch.wordsShownToday = [];
-  }
-  if (Object.keys(patch).length) {
-    await chrome.storage.local.set(patch);
-  }
+chrome.runtime.onInstalled.addListener(() => {
+  void ensureStorageDefaults();
 });
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+chrome.runtime.onStartup?.addListener(() => {
+  void ensureStorageDefaults();
+});
+
+type IncomingMessage =
+  | { type: "dom-english-ping" }
+  | { type: "dom-english-test-ollama" }
+  | { type: "dom-english-generate-theme"; force?: boolean };
+
+chrome.runtime.onMessage.addListener((msg: IncomingMessage, _sender, sendResponse) => {
   if (msg?.type === "dom-english-ping") {
     sendResponse({ ok: true, version: chrome.runtime.getManifest().version });
+    return false;
+  }
+
+  if (msg?.type === "dom-english-test-ollama") {
+    void (async () => {
+      try {
+        const data = await loadStorage();
+        const result = await testOllamaConnection(data.llmConfig);
+        sendResponse(result);
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : "Unknown error",
+        });
+      }
+    })();
     return true;
   }
+
+  if (msg?.type === "dom-english-generate-theme") {
+    void (async () => {
+      try {
+        const data = await loadStorage();
+        if (!data.llmConfig.enabled) {
+          sendResponse({
+            ok: false,
+            error: "Ative o LLM local no popup primeiro.",
+          });
+          return;
+        }
+        const theme = effectiveTheme(data.learningTheme);
+        if (!msg.force && !needsThemePackRefresh(data)) {
+          sendResponse({
+            ok: true,
+            skipped: true,
+            pairs: data.customWords.length,
+            links: data.suggestedLinks,
+          });
+          return;
+        }
+
+        const pack = await generateThemePack({
+          config: data.llmConfig,
+          theme,
+          langFrom: data.activeLangPair.from,
+          langTo: data.activeLangPair.to,
+          cefrLevel: data.proficiencyLevel,
+        });
+        await applyThemePack({
+          theme,
+          level: data.proficiencyLevel,
+          pairs: pack.pairs,
+          links: pack.links,
+        });
+        sendResponse({
+          ok: true,
+          skipped: false,
+          pairs: pack.pairs.length,
+          links: pack.links,
+        });
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : "Theme generation failed",
+        });
+      }
+    })();
+    return true;
+  }
+
   return false;
 });

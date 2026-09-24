@@ -1,5 +1,8 @@
 import type { WordStatus } from "../shared/types.js";
-import { setWordStatus } from "../shared/storage.js";
+import {
+  markTranslationRevealed,
+  setWordStatus,
+} from "../shared/storage.js";
 
 export interface TooltipPayload {
   wordId: string;
@@ -29,22 +32,27 @@ const STYLES = `
   box-shadow: 0 8px 28px rgba(15, 23, 42, 0.45);
   border: 1px solid rgba(148, 163, 184, 0.35);
 }
-.pt {
+.word {
   font-size: 15px;
   font-weight: 600;
-  margin-bottom: 4px;
+  margin-bottom: 8px;
 }
-.en {
+.translation {
   color: #94a3b8;
   margin-bottom: 10px;
+  font-size: 13px;
+}
+.prompt {
   font-size: 12px;
+  color: #94a3b8;
+  margin-bottom: 8px;
 }
 .label {
   font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: #64748b;
-  margin-bottom: 6px;
+  margin: 10px 0 6px;
 }
 .row {
   display: flex;
@@ -62,6 +70,11 @@ button {
   background: #e2e8f0;
 }
 button:hover { filter: brightness(1.05); }
+button.reveal {
+  background: #facc15;
+  width: 100%;
+  margin-bottom: 4px;
+}
 button.active-learning { background: #fde68a; }
 button.active-learned { background: #86efac; }
 button.active-reinforce { background: #fda4af; }
@@ -98,6 +111,26 @@ export function hideTooltip(): void {
   if (shadow) shadow.innerHTML = "";
 }
 
+function positionPanel(panel: HTMLElement, anchor: HTMLElement): void {
+  const rect = anchor.getBoundingClientRect();
+  const pw = 240;
+  let top = rect.bottom + 8;
+  let left = rect.left;
+  requestAnimationFrame(() => {
+    const pr = panel.getBoundingClientRect();
+    const h = pr.height || 120;
+    const w = pr.width || pw;
+    if (top + h > window.innerHeight - 8) {
+      top = Math.max(8, rect.top - h - 8);
+    }
+    if (left + w > window.innerWidth - 8) {
+      left = Math.max(8, window.innerWidth - w - 8);
+    }
+    panel.style.top = `${Math.round(top)}px`;
+    panel.style.left = `${Math.round(left)}px`;
+  });
+}
+
 export function showTooltip(
   anchor: HTMLElement,
   payload: TooltipPayload
@@ -115,26 +148,57 @@ export function showTooltip(
   panel.setAttribute("role", "dialog");
   panel.setAttribute("aria-label", "Dom English");
 
-  const pt = document.createElement("div");
-  pt.className = "pt";
-  pt.textContent = payload.pt;
+  // Target word as shown on the page (no translation leaked yet)
+  const word = document.createElement("div");
+  word.className = "word";
+  word.textContent = payload.en;
 
-  const en = document.createElement("div");
-  en.className = "en";
-  en.textContent = `EN: ${payload.en}`;
+  const prompt = document.createElement("div");
+  prompt.className = "prompt";
+  prompt.textContent = "Conseguiu entender pelo contexto?";
+
+  const revealBtn = document.createElement("button");
+  revealBtn.type = "button";
+  revealBtn.className = "reveal";
+  revealBtn.textContent = "Mostrar tradução";
+
+  const translation = document.createElement("div");
+  translation.className = "translation";
+  translation.hidden = true;
+  translation.textContent = payload.pt;
 
   const label = document.createElement("div");
   label.className = "label";
   label.textContent = "Marcar como";
+  label.hidden = true;
 
   const row = document.createElement("div");
   row.className = "row";
+  row.hidden = true;
 
   const statuses: Array<{ key: WordStatus; label: string }> = [
     { key: "learning", label: "Learning" },
     { key: "learned", label: "Learned" },
     { key: "reinforce", label: "Reinforce" },
   ];
+
+  const hint = document.createElement("div");
+  hint.className = "hint";
+  hint.textContent = "Salvo só neste navegador";
+
+  function paintStatusButtons(active: WordStatus): void {
+    for (const b of row.querySelectorAll("button")) {
+      b.classList.remove(
+        "active-learning",
+        "active-learned",
+        "active-reinforce"
+      );
+    }
+    const match = [...row.querySelectorAll("button")].find(
+      (b) => b.textContent === statuses.find((s) => s.key === active)?.label
+    );
+    if (match) match.classList.add(`active-${active}`);
+  }
 
   for (const s of statuses) {
     const btn = document.createElement("button");
@@ -146,48 +210,50 @@ export function showTooltip(
     btn.addEventListener("click", async (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
-      await setWordStatus(payload.wordId, s.key);
-      payload.status = s.key;
-      for (const b of row.querySelectorAll("button")) {
-        b.classList.remove(
-          "active-learning",
-          "active-learned",
-          "active-reinforce"
-        );
+      try {
+        await setWordStatus(payload.wordId, s.key);
+      } catch (err) {
+        console.warn("[Dom English] setWordStatus failed", err);
+        hint.textContent = "Erro ao salvar status";
+        return;
       }
-      btn.classList.add(`active-${s.key}`);
-      const hint = panel.querySelector(".hint");
-      if (hint) hint.textContent = `Salvo: ${s.label}`;
+      payload.status = s.key;
+      anchor.dataset.status = s.key;
+      paintStatusButtons(s.key);
+      hint.textContent = `Salvo: ${s.label}`;
     });
     row.appendChild(btn);
   }
 
-  const hint = document.createElement("div");
-  hint.className = "hint";
-  hint.textContent = "Salvo só neste navegador";
-
-  panel.append(pt, en, label, row, hint);
-  root.appendChild(panel);
-
-  // Position near anchor
-  const rect = anchor.getBoundingClientRect();
-  const pw = 240;
-  let top = rect.bottom + 8;
-  let left = rect.left;
-  // Measure after attach
-  requestAnimationFrame(() => {
-    const pr = panel.getBoundingClientRect();
-    const h = pr.height || 120;
-    const w = pr.width || pw;
-    if (top + h > window.innerHeight - 8) {
-      top = Math.max(8, rect.top - h - 8);
+  async function revealTranslation(): Promise<void> {
+    try {
+      await markTranslationRevealed(payload.wordId);
+    } catch (err) {
+      console.warn("[Dom English] markTranslationRevealed failed", err);
+      hint.textContent = "Erro ao salvar";
+      return;
     }
-    if (left + w > window.innerWidth - 8) {
-      left = Math.max(8, window.innerWidth - w - 8);
-    }
-    panel.style.top = `${Math.round(top)}px`;
-    panel.style.left = `${Math.round(left)}px`;
+    payload.status = "reinforce";
+    anchor.dataset.status = "reinforce";
+    revealBtn.hidden = true;
+    prompt.hidden = true;
+    translation.hidden = false;
+    label.hidden = false;
+    row.hidden = false;
+    paintStatusButtons("reinforce");
+    hint.textContent = "Revelou a tradução — marcado para reforço";
+    positionPanel(panel, anchor);
+  }
+
+  revealBtn.addEventListener("click", (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    void revealTranslation();
   });
+
+  panel.append(word, prompt, revealBtn, translation, label, row, hint);
+  root.appendChild(panel);
+  positionPanel(panel, anchor);
 
   panel.addEventListener("mouseenter", clearHide);
   panel.addEventListener("mouseleave", () => {

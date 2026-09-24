@@ -1,6 +1,13 @@
 import { WORD_LIST } from "../data/words.js";
-import { getTodaysWords } from "../shared/storage.js";
-import { MAX_REPLACEMENTS_PER_PAGE, type WordStatus } from "../shared/types.js";
+import {
+  getTodaysWords,
+  loadStorage,
+  markWordsExposed,
+} from "../shared/storage.js";
+import {
+  MAX_REPLACEMENTS_PER_PAGE,
+  type WordStatus,
+} from "../shared/types.js";
 import {
   hideTooltip,
   showTooltip,
@@ -30,14 +37,25 @@ interface ActiveWord {
   pt: string;
   en: string;
   status: WordStatus;
-  /** Lowercase PT for matching */
   ptLower: string;
 }
 
 let replacementCount = 0;
-let activeWords: ActiveWord[] = [];
 let pattern: RegExp | null = null;
 let byPtLower = new Map<string, ActiveWord>();
+const pendingExposed = new Set<string>();
+let exposeFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+function queueExposure(wordId: string): void {
+  pendingExposed.add(wordId);
+  if (exposeFlushTimer) return;
+  exposeFlushTimer = setTimeout(() => {
+    exposeFlushTimer = null;
+    const ids = [...pendingExposed];
+    pendingExposed.clear();
+    if (ids.length) void markWordsExposed(ids);
+  }, 400);
+}
 
 function injectStyles(): void {
   if (document.getElementById("dom-english-styles")) return;
@@ -52,12 +70,9 @@ function escapeRegExp(s: string): string {
 }
 
 function buildMatcher(words: ActiveWord[]): void {
-  activeWords = words;
   byPtLower = new Map(words.map((w) => [w.ptLower, w]));
-  // Longer phrases first so "bom dia" beats "dia" if both existed
   const sorted = [...words].sort((a, b) => b.pt.length - a.pt.length);
   const alts = sorted.map((w) => escapeRegExp(w.pt)).join("|");
-  // Unicode-aware word boundaries for Portuguese
   pattern = alts
     ? new RegExp(`(?<![\\p{L}\\p{N}_])(${alts})(?![\\p{L}\\p{N}_])`, "giu")
     : null;
@@ -69,7 +84,9 @@ function shouldSkipNode(node: Node): boolean {
       ? (node as Element)
       : node.parentElement;
   if (!el) return true;
-  if (el.closest?.(".dom-english-word, #dom-english-tooltip-host")) return true;
+  if (el.closest?.(".dom-english-word, #dom-english-tooltip-host")) {
+    return true;
+  }
   let cur: Element | null = el;
   while (cur) {
     if (SKIP_TAGS.has(cur.tagName)) return true;
@@ -94,10 +111,7 @@ function preserveCase(original: string, replacement: string): string {
   return replacement;
 }
 
-function wrapMatch(
-  matchText: string,
-  word: ActiveWord
-): HTMLSpanElement {
+function wrapMatch(matchText: string, word: ActiveWord): HTMLSpanElement {
   const span = document.createElement("span");
   span.className = "dom-english-word";
   span.dataset.wordId = word.id;
@@ -106,12 +120,11 @@ function wrapMatch(
   span.dataset.status = word.status;
   span.setAttribute("tabindex", "0");
   span.setAttribute("role", "button");
-  span.setAttribute(
-    "aria-label",
-    `${preserveCase(matchText, word.en)}. Português: ${word.pt}`
-  );
-  span.title = word.pt;
-  span.textContent = preserveCase(matchText, word.en);
+  // Do not leak the translation in title/aria — reveal only via tooltip button
+  const shown = preserveCase(matchText, word.en);
+  span.setAttribute("aria-label", `Palavra para aprender: ${shown}`);
+  span.textContent = shown;
+  queueExposure(word.id);
   return span;
 }
 
@@ -205,11 +218,16 @@ function bindEvents(): void {
     "click",
     (ev) => {
       const t = ev.target;
-      if (
-        t instanceof Element &&
-        (t.closest(".dom-english-word") ||
-          t.closest("#dom-english-tooltip-host"))
-      ) {
+      if (!(t instanceof Element)) {
+        hideTooltip();
+        return;
+      }
+      // Shadow-retargeted clicks land on the host. Do not steal them —
+      // otherwise hideTooltip() runs before Learning/Learned/Reinforce.
+      if (t.closest("#dom-english-tooltip-host")) {
+        return;
+      }
+      if (t.closest(".dom-english-word")) {
         ev.stopPropagation();
         onActivate(t);
         return;
@@ -246,7 +264,6 @@ function bindEvents(): void {
 }
 
 async function init(): Promise<void> {
-  // Avoid running in extension pages / weird frames without body
   if (!document.documentElement) return;
 
   injectStyles();
@@ -262,23 +279,28 @@ async function init(): Promise<void> {
       ptLower: w.pt.toLowerCase(),
     }));
 
-    // Fallback if storage fails somehow
     if (words.length === 0) {
-      for (const w of WORD_LIST.slice(0, 5)) {
-        words.push({
-          id: w.id,
-          pt: w.pt,
-          en: w.en,
-          status: w.status,
-          ptLower: w.pt.toLowerCase(),
-        });
+      const data = await loadStorage();
+      if (
+        data.activeLangPair.from === "pt" &&
+        data.activeLangPair.to === "en" &&
+        !data.learningTheme.trim()
+      ) {
+        for (const w of WORD_LIST.slice(0, 5)) {
+          words.push({
+            id: w.id,
+            pt: w.pt,
+            en: w.en,
+            status: w.status,
+            ptLower: w.pt.toLowerCase(),
+          });
+        }
       }
     }
 
     buildMatcher(words);
     if (document.body) walk(document.body);
 
-    // Light MutationObserver for late content (SPA), capped
     let pending = false;
     const mo = new MutationObserver(() => {
       if (pending || replacementCount >= MAX_REPLACEMENTS_PER_PAGE) return;
@@ -297,7 +319,6 @@ async function init(): Promise<void> {
     console.warn("[Dom English] init failed", err);
   }
 
-  // Keep tooltip status in sync if popup/other tab updates storage
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== "local" || !changes.wordStates) return;
     const states = changes.wordStates.newValue as
@@ -318,6 +339,3 @@ if (document.readyState === "loading") {
 } else {
   void init();
 }
-
-// silence unused if tree-shaken oddly
-

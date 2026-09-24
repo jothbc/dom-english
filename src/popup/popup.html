@@ -10,8 +10,40 @@
     <main>
       <header>
         <h1>Dom English</h1>
-        <p class="sub">PT → EN no navegador</p>
+        <p class="sub" id="pairLabel">PT → EN no navegador</p>
       </header>
+
+      <label class="field" for="langPair">
+        Par de idiomas
+        <select id="langPair"></select>
+      </label>
+
+      <label class="field" for="cefrLevel">
+        Nível (CEFR)
+        <select id="cefrLevel"></select>
+      </label>
+      <p class="hint">
+        Controla se o LLM sugere palavras mais fáceis (A1) ou mais complexas (C2).
+      </p>
+
+      <label class="field" for="themeInput">
+        Tema de aprendizado
+        <input
+          id="themeInput"
+          type="text"
+          placeholder="vazio = dia a dia; ex.: viagem, front-end…"
+          autocomplete="off"
+        />
+      </label>
+      <p class="hint">
+        Todo dia o LLM gera palavras desse tema (ou “dia a dia” se vazio) e
+        sites para praticar. Elas alimentam a lista de hoje.
+      </p>
+      <div class="row-actions">
+        <button type="button" id="generateThemeBtn" class="btn">
+          Gerar palavras e sites
+        </button>
+      </div>
 
       <label class="field" for="quota">
         Palavras por dia
@@ -28,14 +60,45 @@
         </span>
       </label>
 
-      <p class="hint">
-        A cota define quantas palavras do dia podem ser destacadas nas páginas.
-        Status (learning / learned / reinforce) é salvo só neste navegador.
-      </p>
+      <section class="stats" id="reviewStats" aria-label="Revisão">
+        <h2>Revisão</h2>
+        <div class="stats-row">
+          <span><strong id="statDue">0</strong> due</span>
+          <span><strong id="statLearning">0</strong> learning</span>
+          <span><strong id="statLearned">0</strong> learned</span>
+        </div>
+      </section>
 
       <section>
         <h2>Hoje</h2>
         <ul id="todayList" class="list"></ul>
+      </section>
+
+      <section>
+        <h2>Sites sugeridos</h2>
+        <ul id="linksList" class="list links"></ul>
+      </section>
+
+      <section>
+        <h2>LLM local (Ollama)</h2>
+        <label class="check-row">
+          <input id="llmEnabled" type="checkbox" />
+          Usar LLM para tema e sites
+        </label>
+        <label class="field" for="llmUrl">
+          URL
+          <input id="llmUrl" type="url" placeholder="http://127.0.0.1:11434" />
+        </label>
+        <label class="field" for="llmModel">
+          Modelo
+          <input id="llmModel" type="text" list="modelOptions" />
+          <datalist id="modelOptions"></datalist>
+        </label>
+        <div class="row-actions">
+          <button type="button" id="testOllama" class="btn secondary">
+            Testar conexão
+          </button>
+        </div>
       </section>
 
       <footer>

@@ -1,14 +1,66 @@
 export type WordStatus = "learning" | "learned" | "reinforce";
 
+export type WordSource = "builtin" | "user" | "llm";
+
+/** CEFR proficiency for target-language vocabulary difficulty. */
+export type CefrLevel = "A1" | "A2" | "B1" | "B2" | "C1" | "C2";
+
+export interface LangPair {
+  from: string;
+  to: string;
+}
+
+/** Source-language term (`pt`) is matched on the page; `en` is the replacement. */
 export interface WordPair {
   id: string;
+  /** Term in langFrom (historically Portuguese). */
   pt: string;
+  /** Translation in langTo (historically English). */
   en: string;
   status: WordStatus;
+  source?: WordSource;
+  langFrom?: string;
+  langTo?: string;
+  tags?: string[];
 }
 
 export interface WordStateMap {
   [wordId: string]: WordStatus;
+}
+
+/** Light SM-2-style spaced-repetition state (no alarms). */
+export interface SrsState {
+  ease: number;
+  intervalDays: number;
+  dueDayKey: string;
+  reps: number;
+  lapses: number;
+  lastReviewedAt: string;
+}
+
+export type SrsByWordId = Record<string, SrsState>;
+
+export interface LlmConfig {
+  enabled: boolean;
+  baseUrl: string;
+  model: string;
+}
+
+export interface SuggestedPair {
+  term: string;
+  translation: string;
+  context?: string;
+}
+
+export interface SuggestedLink {
+  title: string;
+  url: string;
+  reason?: string;
+}
+
+export interface ThemePack {
+  pairs: SuggestedPair[];
+  links: SuggestedLink[];
 }
 
 export interface StorageData {
@@ -16,9 +68,80 @@ export interface StorageData {
   dailyQuota: number;
   lastDayKey: string;
   wordsShownToday: string[];
+  /** Theme-generated vocabulary (source: llm). */
+  customWords: WordPair[];
+  activeLangPair: LangPair;
+  srsByWordId: SrsByWordId;
+  llmConfig: LlmConfig;
+  /** Free-text learning theme, e.g. "tecnologia front-end". */
+  learningTheme: string;
+  /** CEFR level for vocabulary difficulty (target language). */
+  proficiencyLevel: CefrLevel;
+  /** Sites suggested for practicing today's theme vocabulary. */
+  suggestedLinks: SuggestedLink[];
+  /** Day key when the current theme pack was generated. */
+  themePackDayKey: string;
+  /** Theme string used for the current pack (detect changes). */
+  themePackTheme: string;
+  /** CEFR level used for the current pack (detect changes). */
+  themePackLevel: CefrLevel | "";
+  /** Word ids actually highlighted on a page today. */
+  wordsExposedToday: string[];
+  /** Word ids whose translation was revealed today (needs reinforce). */
+  wordsRevealedToday: string[];
 }
 
 export const DEFAULT_DAILY_QUOTA = 5;
 export const MIN_DAILY_QUOTA = 1;
 export const MAX_DAILY_QUOTA = 15;
 export const MAX_REPLACEMENTS_PER_PAGE = 80;
+
+export const DEFAULT_LANG_PAIR: LangPair = { from: "pt", to: "en" };
+
+/** Used when the user leaves the theme input empty. */
+export const DEFAULT_EVERYDAY_THEME = "dia a dia";
+
+export const DEFAULT_CEFR_LEVEL: CefrLevel = "B1";
+
+export const CEFR_LEVEL_OPTIONS: Array<{
+  id: CefrLevel;
+  label: string;
+}> = [
+  { id: "A1", label: "A1 — iniciante" },
+  { id: "A2", label: "A2 — básico" },
+  { id: "B1", label: "B1 — intermediário" },
+  { id: "B2", label: "B2 — intermediário alto" },
+  { id: "C1", label: "C1 — avançado" },
+  { id: "C2", label: "C2 — proficiência" },
+];
+
+export const LANG_PAIR_OPTIONS: Array<{
+  id: string;
+  from: string;
+  to: string;
+  label: string;
+}> = [
+  { id: "pt-en", from: "pt", to: "en", label: "PT → EN" },
+  { id: "en-pt", from: "en", to: "pt", label: "EN → PT" },
+  { id: "es-en", from: "es", to: "en", label: "ES → EN" },
+  { id: "pt-es", from: "pt", to: "es", label: "PT → ES" },
+];
+
+export const DEFAULT_LLM_CONFIG: LlmConfig = {
+  enabled: false,
+  baseUrl: "http://127.0.0.1:11434",
+  model: "qwen3:8b",
+};
+
+export const LLM_MODEL_OPTIONS = [
+  "qwen3:8b",
+  "qwen3-fast",
+  "llama3.1:8b",
+] as const;
+
+export const DEFAULT_SRS_EASE = 2.5;
+/** Vocabulary pool size from one theme generation. */
+export const MAX_THEME_WORDS = 20;
+/** Suggested practice sites per theme pack. */
+export const MIN_THEME_LINKS = 3;
+export const MAX_THEME_LINKS = 5;

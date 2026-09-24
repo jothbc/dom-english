@@ -1,9 +1,13 @@
 {
   "manifest_version": 3,
   "name": "Dom English",
-  "version": "1.0.0",
-  "description": "While you browse (especially in Portuguese), some words are replaced with English equivalents and highlighted so you can learn in context.",
+  "version": "2.0.0",
+  "description": "Replace words while browsing, track learning with light SRS, and optionally extract vocabulary via local Ollama.",
   "permissions": ["storage"],
+  "host_permissions": [
+    "http://127.0.0.1:11434/*",
+    "http://localhost:11434/*"
+  ],
   "action": {
     "default_title": "Dom English",
     "default_popup": "popup.html",

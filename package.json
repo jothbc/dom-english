@@ -1,7 +1,7 @@
 {
   "name": "dom-english",
-  "version": "1.0.0",
-  "description": "Chrome MV3 extension — highlight Portuguese words with English equivalents while browsing",
+  "version": "2.0.0",
+  "description": "Chrome MV3 extension — learn vocabulary in context with light SRS and optional local Ollama",
   "private": true,
   "type": "module",
   "scripts": {

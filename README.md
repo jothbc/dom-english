@@ -1,20 +1,21 @@
 # Dom English
 
-Extensão Chrome (Manifest V3) que, enquanto você navega — especialmente em páginas em português — substitui algumas palavras por equivalentes em inglês e as destaca. Ao clicar, aparece a tradução em português e você pode marcar como **Learning**, **Learned** ou **Reinforce**.
+Extensão Chrome (Manifest V3) que, enquanto você navega, substitui algumas palavras do idioma de origem por equivalentes no idioma alvo e as destaca. Ao clicar, aparece o termo original e você pode marcar como **Learning**, **Learned** ou **Reinforce**.
 
-Dados ficam **somente no navegador** (`chrome.storage.local`). Sem servidor e sem LLM na v1.
+Dados ficam **somente no navegador** (`chrome.storage.local`). Você define um **tema** (ex.: tecnologia front-end, viagem); com Ollama local ativo, o LLM gera um pool de palavras desse tema e **3–5 sites** onde essas palavras tendem a aparecer — para você visitar e encontrá-las no contexto.
 
 ## O que é
 
-- Lista stub de ~50 pares PT → EN
-- Cota diária configurável (1–15 palavras/dia; padrão 5)
-- Destaque visual acessível (fundo suave + sublinhado)
-- Tooltip com Shadow DOM para evitar conflito de CSS da página
-- Persistência local de status e rotação diária
+- Tema de aprendizado livre (editável a qualquer momento)
+- Nível CEFR (A1–C2; padrão B1) para calibrar dificuldade do vocabulário
+- LLM local gera vocabulário do tema + links de prática
+- Cota diária (1–15; padrão 5) sorteada do pool do tema
+- Pares de idioma: PT→EN, EN→PT, ES→EN, PT→ES
+- SRS leve (Learning / Learned / Reinforce)
+- Fallback: léxico builtin ~50 pares PT→EN quando não há tema/LLM
+- Destaque na página + tooltip (Shadow DOM)
 
 ## Como carregar unpacked no Chrome
-
-1. Instale dependências e gere o build:
 
 ```bash
 cd /workspace/dom-english
@@ -22,64 +23,65 @@ npm install
 npm run build
 ```
 
-2. Abra `chrome://extensions`
-3. Ative **Modo do desenvolvedor** (canto superior direito)
-4. Clique em **Carregar sem compactação** / **Load unpacked**
-5. Selecione a pasta **`dist/`** (caminho absoluto típico: `/workspace/dom-english/dist`)
-
-> A pasta a carregar é sempre **`dist/`** — é ela que contém o `manifest.json` válido da extensão.
-
-Para desenvolvimento contínuo:
+1. Abra `chrome://extensions`
+2. Ative **Modo do desenvolvedor**
+3. **Carregar sem compactação** → pasta **`dist/`**
 
 ```bash
 npm run watch
 ```
 
-Depois de cada rebuild, use **Recarregar** na extensão em `chrome://extensions`.
+Recarregue a extensão após cada rebuild.
 
-## Como testar
+## Fluxo recomendado
 
-1. Com a extensão carregada, abra uma página em português (ex.: artigo da Wikipédia em PT, notícia, blog).
-2. Procure palavras destacadas em amarelo (ex.: *page*, *website*, *learn*, *today* no lugar de página/site/aprender/hoje).
-3. Clique no destaque: o popover mostra o português original e botões Learning | Learned | Reinforce.
-4. Abra o popup da extensão (ícone na barra) e ajuste **Palavras por dia** (1–15). Recarregue a página para ver o efeito da nova cota no dia seguinte ou após limpar a seleção do dia.
+1. Instale e inicie o [Ollama](https://ollama.com/), depois:
 
-**Dica:** se a página tiver poucas palavras da lista do dia, abra outra página ou aumente a cota no popup e recarregue (a lista do dia é preenchida sob demanda).
+```bash
+ollama pull qwen3:8b
+```
+
+2. No popup: ative **Usar LLM para tema e sites**, teste a conexão.
+3. Escolha o **nível CEFR**, opcionalmente um **tema** (vazio = “dia a dia”) e clique em **Gerar palavras e sites**.
+4. Abra um dos **Sites sugeridos** e navegue — as palavras do dia serão destacadas.
+5. No destaque: a tradução **não** aparece de imediato. Só se clicar em **Mostrar tradução** (sinal de que ainda precisa reforço).
+6. Se a palavra apareceu na página e você **não** pediu a tradução, no dia seguinte ela tende a ir para **learned**.
+
+Sem LLM, a extensão usa a lista builtin PT→EN.
+
+## Privacidade
+
+- Tema, palavras, links, SRS e config ficam em `chrome.storage.local`.
+- Com LLM ativo, só o tema (e o par de idiomas) vai para o Ollama na sua máquina — não há extração de texto de páginas aleatórias.
+- Permissão de host apenas para `127.0.0.1:11434` / `localhost:11434`.
+- Sync na nuvem não está implementado.
 
 ## Estrutura
 
 ```
 dom-english/
-├── dist/                 ← Load unpacked AQUI (após npm run build)
+├── dist/
 ├── public/manifest.json
-├── icons/
 ├── src/
-│   ├── content/          ← content script + tooltip
-│   ├── background/       ← service worker
-│   ├── popup/            ← UI de configuração
-│   ├── data/words.ts     ← lexicon stub
-│   └── shared/           ← storage + tipos
-├── scripts/build.mjs
-└── package.json
+│   ├── content/       ← highlights + tooltip
+│   ├── background/    ← service worker + geração de tema via Ollama
+│   ├── popup/         ← tema, cota, sites, LLM
+│   ├── data/words.ts  ← fallback builtin
+│   └── shared/        ← storage, SRS, Ollama client
+└── scripts/build.mjs
 ```
-
-## Privacidade
-
-- Nenhum dado é enviado a servidores.
-- Estados das palavras, cota diária e histórico do dia ficam em `chrome.storage.local`.
-- Sem analytics e sem LLM na v1.
 
 ## Roadmap
 
-### v2
-- Temas livres / listas personalizadas (importar CSV)
-- Mais idiomas além de PT→EN
-- Estatísticas simples de revisão (SRS leve)
+### Feito
 
-### v3
-- Sugestões contextuais com LLM local (ex.: [Ollama](https://ollama.com/))
-- Extração de vocabulário da página atual
-- Sync opcional (ainda preferindo local-first)
+- Tema → vocabulário + sites via LLM local
+- Pares de idioma, SRS leve, cota diária
+- Fallback builtin sem LLM
+
+### Ainda não
+
+- Sync opcional (continuar local-first)
 
 ## Licença
 
