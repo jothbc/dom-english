@@ -1,0 +1,27 @@
+.dom-english-word {
+  background-color: rgba(250, 204, 21, 0.35) !important;
+  border-bottom: 2px solid #ca8a04 !important;
+  border-radius: 2px;
+  cursor: pointer;
+  padding: 0 1px;
+  text-decoration: none !important;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.dom-english-word:hover,
+.dom-english-word:focus-visible {
+  background-color: rgba(250, 204, 21, 0.55) !important;
+  outline: 2px solid #a16207;
+  outline-offset: 1px;
+}
+
+.dom-english-word[data-status="learned"] {
+  background-color: rgba(134, 239, 172, 0.35) !important;
+  border-bottom-color: #16a34a !important;
+}
+
+.dom-english-word[data-status="reinforce"] {
+  background-color: rgba(253, 164, 175, 0.4) !important;
+  border-bottom-color: #e11d48 !important;
+}
