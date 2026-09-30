@@ -1,6 +1,6 @@
 {
   "name": "dom-english",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Chrome MV3 extension — learn vocabulary in context with light SRS and optional local Ollama",
   "private": true,
   "type": "module",

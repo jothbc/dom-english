@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Prática por voz — Dom English</title>
+    <link rel="stylesheet" href="voice.css" />
+  </head>
+  <body>
+    <main id="app" data-phase="boot">
+      <header>
+        <div>
+          <p class="kicker">Dom English</p>
+          <h1>Prática por voz</h1>
+          <p id="meta" class="meta">Carregando…</p>
+        </div>
+        <p id="phaseLabel" class="phase" role="status">Conectando…</p>
+      </header>
+
+      <p id="banner" class="banner" hidden></p>
+
+      <ol id="transcript" class="transcript" aria-live="polite"></ol>
+      <p id="live" class="live" hidden></p>
+
+      <footer class="dock">
+        <p class="privacy">
+          O reconhecimento de voz do Chrome pode enviar áudio ao Google. O
+          tutor (Ollama) e o histórico desta sessão ficam só nesta janela.
+        </p>
+        <div class="controls">
+          <button type="button" id="endBtn" class="end">Encerrar</button>
+          <div class="rec-actions">
+            <button type="button" id="cancelRecBtn" class="cancel-rec" hidden>
+              Cancelar
+            </button>
+            <button
+              type="button"
+              id="micBtn"
+              class="mic"
+              disabled
+              aria-label="Falar"
+            >
+              <svg class="icon-mic" viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  d="M12 14a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v5a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"
+                />
+              </svg>
+              <svg class="icon-send" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M3.4 20.4 21 12 3.4 3.6l2.8 6.7L16 12l-9.8 1.7-2.8 6.7z" />
+              </svg>
+            </button>
+          </div>
+        </div>
+      </footer>
+    </main>
+    <script type="module" src="voice.js"></script>
+  </body>
+</html>

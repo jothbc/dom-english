@@ -63,10 +63,14 @@ export function effectiveTheme(theme: string): string {
   return t || DEFAULT_EVERYDAY_THEME;
 }
 
-/** Drop phonetics that are just the target word with accents (volume→volumë). */
+/**
+ * Drop phonetics that copy the target with accents (volume→volumë) or
+ * copy the source term (gate/portão → pörtão) instead of the foreign sound.
+ */
 function sanitizeStoredPhonetic(
   raw: string | undefined,
-  translation: string
+  translation: string,
+  term?: string
 ): string | undefined {
   if (!raw) return undefined;
   const p = raw.trim();
@@ -78,7 +82,10 @@ function sanitizeStoredPhonetic(
       .replace(/[\u0300-\u036f]/g, "")
       .replace(/[^a-z0-9\s]/g, "")
       .trim();
-  if (fold(p) === fold(translation)) return undefined;
+  const folded = fold(p);
+  if (!folded) return undefined;
+  if (folded === fold(translation)) return undefined;
+  if (term && folded === fold(term)) return undefined;
   return p;
 }
 
@@ -136,13 +143,15 @@ function normalizeCustomWords(raw: unknown): WordPair[] {
         ? w.source
         : "llm";
     const en = w.en.trim();
+    const pt = w.pt.trim();
     out.push({
       id: w.id,
-      pt: w.pt.trim(),
+      pt,
       en,
       phonetic: sanitizeStoredPhonetic(
         typeof w.phonetic === "string" ? w.phonetic : undefined,
-        en
+        en,
+        pt
       ),
       status: (w.status as WordStatus) || "learning",
       source,
@@ -243,6 +252,17 @@ export async function ensureStorageDefaults(): Promise<void> {
   }
   if (!Array.isArray(current.wordsRevealedToday)) {
     patch.wordsRevealedToday = [];
+  }
+  // Strip phonetics that echo the source term (portão→pörtão) or the target
+  if (Array.isArray(current.customWords)) {
+    const cleaned = normalizeCustomWords(current.customWords);
+    const changed = cleaned.some((w, i) => {
+      const prev = (current.customWords as WordPair[])[i];
+      return !prev || prev.phonetic !== w.phonetic;
+    });
+    if (changed || cleaned.length !== (current.customWords as unknown[]).length) {
+      patch.customWords = cleaned;
+    }
   }
   if (Object.keys(patch).length) {
     await chrome.storage.local.set(patch);
@@ -424,7 +444,11 @@ export async function applyPhoneticsToCustomWords(
   const langFrom = data.activeLangPair.from;
   const byTerm = new Map<string, string>();
   for (const item of items) {
-    const ph = sanitizeStoredPhonetic(item.phonetic, item.translation);
+    const ph = sanitizeStoredPhonetic(
+      item.phonetic,
+      item.translation,
+      item.term
+    );
     if (!ph) continue;
     byTerm.set(termKey(langFrom, item.term), ph);
   }
@@ -461,7 +485,7 @@ export async function listWordsNeedingPhonetic(): Promise<
   const out: Array<{ term: string; translation: string }> = [];
   for (const w of data.customWords) {
     if ((w.langFrom ?? "pt").toLowerCase() !== langFrom) continue;
-    const ok = sanitizeStoredPhonetic(w.phonetic, w.en);
+    const ok = sanitizeStoredPhonetic(w.phonetic, w.en, w.pt);
     if (ok) continue;
     out.push({ term: w.pt, translation: w.en });
   }
@@ -527,7 +551,7 @@ export async function mergeThemePack(opts: {
     }
     batchSeen.add(key);
     existingKeys.add(key);
-    const phonetic = sanitizeStoredPhonetic(p.phonetic, en);
+    const phonetic = sanitizeStoredPhonetic(p.phonetic, en, pt);
     merged.push({
       id: key,
       pt,

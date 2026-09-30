@@ -18,6 +18,8 @@ function copyStatic() {
   cpSync(join(root, "icons"), join(dist, "icons"), { recursive: true });
   cpSync(join(root, "src", "popup", "popup.html"), join(dist, "popup.html"));
   cpSync(join(root, "src", "popup", "popup.css"), join(dist, "popup.css"));
+  cpSync(join(root, "src", "voice", "voice.html"), join(dist, "voice.html"));
+  cpSync(join(root, "src", "voice", "voice.css"), join(dist, "voice.css"));
 }
 
 const cssLoader = { loader: { ".css": "text" } };
@@ -46,6 +48,16 @@ const builds = [
   {
     entryPoints: [join(root, "src/popup/popup.ts")],
     outfile: join(dist, "popup.js"),
+    bundle: true,
+    format: "esm",
+    target: ["chrome110"],
+    sourcemap: true,
+    logLevel: "info",
+    ...cssLoader,
+  },
+  {
+    entryPoints: [join(root, "src/voice/voice.ts")],
+    outfile: join(dist, "voice.js"),
     bundle: true,
     format: "esm",
     target: ["chrome110"],

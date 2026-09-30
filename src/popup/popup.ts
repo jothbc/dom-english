@@ -45,6 +45,9 @@ const statLearningEl = document.getElementById("statLearning") as HTMLElement;
 const statLearnedEl = document.getElementById("statLearned") as HTMLElement;
 const poolCountEl = document.getElementById("poolCount") as HTMLElement;
 const refillBtn = document.getElementById("refillBtn") as HTMLButtonElement;
+const voicePracticeBtn = document.getElementById(
+  "voicePracticeBtn"
+) as HTMLButtonElement;
 const mainPanelsEl = document.getElementById("mainPanels") as HTMLElement;
 const configPanelEl = document.getElementById("configPanel") as HTMLElement;
 const dbPanelEl = document.getElementById("dbPanel") as HTMLElement;
@@ -454,6 +457,21 @@ async function init(): Promise<void> {
 
   refillBtn.addEventListener("click", () => {
     void onRefillClick();
+  });
+
+  voicePracticeBtn.addEventListener("click", () => {
+    const url = chrome.runtime.getURL("voice.html");
+    void chrome.windows
+      .create({
+        url,
+        type: "popup",
+        width: 420,
+        height: 720,
+        focused: true,
+      })
+      .catch(() => {
+        void chrome.tabs.create({ url });
+      });
   });
 
   configToggleBtn.addEventListener("click", () => {

@@ -4,7 +4,9 @@ Extensão Chrome (Manifest V3) que, enquanto você navega, substitui algumas pal
 
 Dados ficam **somente no navegador** (`chrome.storage.local`). Você define um **tema** e um **nível CEFR**; com Ollama local ativo, o botão **Gerar palavras** pede ao LLM um pool (~300 termos) desse tema. A cota diária sorteia desse pool e **nunca** inclui palavras com status Learned. Termos já gravados não são gerados de novo.
 
-No tooltip do destaque: botão de **som** (TTS da palavra alvo) e **fonética informal** gerada pelo LLM no alfabeto do seu idioma (ex. PT→EN: `uncle` → `âncou`), sem IPA.
+No tooltip do destaque: botão de **som** (TTS da palavra alvo) e **fonética informal** gerada pelo LLM — como um brasileiro escreveria o som do inglês (ex. `gate` → `gueit`, `uncle` → `âncou`), sem IPA e sem repetir a palavra em português.
+
+**Praticar por voz** abre uma janela da extensão (o popup do Chrome fecha ao perder o foco). A conversa é em turnos no idioma alvo: você fala, o Ollama responde em uma ou duas frases, e o navegador lê a resposta. O tutor usa o par de idiomas, o nível CEFR, o tema e as palavras do dia. **Encerrar** apaga o histórico — ele não é salvo.
 
 ## O que é
 
@@ -12,6 +14,7 @@ No tooltip do destaque: botão de **som** (TTS da palavra alvo) e **fonética in
 - Nível CEFR (A1–C2; padrão B1) para calibrar dificuldade do vocabulário
 - LLM local gera ~300 palavras por clique em **Gerar palavras** (sem sites)
 - Fonética informal + TTS no tooltip do highlight
+- Prática por voz em turnos (janela da extensão)
 - Dedupe por termo: o banco é consultado antes/depois da geração
 - Cota diária (1–15; padrão 5) sorteada do pool; Learned excluída
 - Pares de idioma: PT→EN, EN→PT, ES→EN, PT→ES
@@ -50,14 +53,16 @@ ollama pull qwen3:8b
 4. Navegue em sites no idioma de origem — as palavras do dia serão destacadas.
 5. No destaque: ouça a pronúncia (ícone de som) e veja a fonética informal; a tradução **não** aparece de imediato. Só se clicar em **Mostrar tradução** (sinal de que ainda precisa reforço).
 6. Se a palavra apareceu na página e você **não** pediu a tradução, no dia seguinte ela tende a ir para **learned** e some da cota diária.
+7. **Praticar por voz** abre a janela de conversa. Toque no microfone para gravar no idioma alvo e toque de novo para enviar — uma pausa para pensar não envia a frase. **Cancelar** descarta a gravação. Em cada fala do tutor, **Mostrar tradução** traz o texto na sua língua. Enquanto o tutor estiver falando, um toque no microfone interrompe o áudio e começa a gravar. Se o Ollama estiver offline, a janela avisa no mesmo tom do popup; toque no microfone para tentar de novo.
 
-Sem LLM, a extensão usa a lista builtin PT→EN (TTS disponível; fonética só após gerar com LLM).
+Sem LLM, a extensão usa a lista builtin PT→EN (TTS disponível; fonética só após gerar com LLM). A prática por voz precisa do Ollama alcançável.
 
 ## Privacidade
 
 - Tema, palavras, SRS e config ficam em `chrome.storage.local` (com `unlimitedStorage`).
 - Com LLM ativo, só o tema, CEFR, par de idiomas e lista de exclusão vão para o Ollama na sua máquina — não há extração de texto de páginas aleatórias.
-- Áudio usa `speechSynthesis` local do navegador (sem envio a servidores).
+- A síntese de voz (`speechSynthesis`, tooltip e tutor) roda no navegador, sem enviar o texto falado a um servidor nosso.
+- O reconhecimento de voz da prática (Web Speech API do Chrome) normalmente envia o áudio aos servidores do Google. O modelo e o armazenamento continuam locais.
 - Permissão de host apenas para `127.0.0.1:11434` / `localhost:11434`.
 - Sync na nuvem não está implementado.
 
@@ -69,10 +74,11 @@ dom-english/
 ├── public/manifest.json
 ├── src/
 │   ├── content/       ← highlights + tooltip (TTS + fonética)
-│   ├── background/    ← service worker + geração de tema via Ollama
-│   ├── popup/         ← tema, cota, LLM
+│   ├── background/    ← service worker, tema via Ollama, turnos de voz
+│   ├── popup/         ← tema, cota, LLM, atalho de voz
+│   ├── voice/         ← página de prática por voz (STT + tutor + TTS)
 │   ├── data/words.ts  ← fallback builtin
-│   └── shared/        ← storage, SRS, Ollama client
+│   └── shared/        ← storage, SRS, Ollama, speech, prompt do tutor
 └── scripts/build.mjs
 ```
 
@@ -83,12 +89,14 @@ dom-english/
 - Tema → pool de vocabulário via LLM local (botão Gerar palavras)
 - Dedupe no banco + exclusão de Learned na lista do dia
 - Fonética informal + TTS no tooltip
+- Prática por voz turn-based (STT do Chrome + Ollama + TTS)
 - Pares de idioma, SRS leve, cota diária
 - Fallback builtin sem LLM
 
 ### Ainda não
 
 - Sync opcional (continuar local-first)
+- Voz duplex, Whisper local, histórico de conversa persistido
 
 ## Licença
 

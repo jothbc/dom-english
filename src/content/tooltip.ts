@@ -1,3 +1,4 @@
+import { cancelSpeech, speakText } from "../shared/speech.js";
 import type { WordStatus } from "../shared/types.js";
 import {
   markTranslationRevealed,
@@ -134,35 +135,6 @@ button.active-reinforce { background: #fda4af; }
 
 const SPEAK_ICON = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/></svg>`;
 
-const LANG_BCP47: Record<string, string> = {
-  en: "en-US",
-  pt: "pt-BR",
-  es: "es-ES",
-};
-
-export function resolveSpeakLang(code?: string): string {
-  if (!code) return "en-US";
-  const c = code.toLowerCase();
-  if (LANG_BCP47[c]) return LANG_BCP47[c];
-  if (c.includes("-")) return c;
-  return c;
-}
-
-function speakWord(text: string, lang: string): void {
-  if (typeof speechSynthesis === "undefined") return;
-  speechSynthesis.cancel();
-  const u = new SpeechSynthesisUtterance(text);
-  u.lang = resolveSpeakLang(lang);
-  u.rate = 0.9;
-  const voices = speechSynthesis.getVoices();
-  const prefix = u.lang.slice(0, 2).toLowerCase();
-  const match =
-    voices.find((v) => v.lang.toLowerCase() === u.lang.toLowerCase()) ||
-    voices.find((v) => v.lang.toLowerCase().startsWith(prefix));
-  if (match) u.voice = match;
-  speechSynthesis.speak(u);
-}
-
 function ensureHost(): ShadowRoot {
   if (host && shadow) return shadow;
   host = document.createElement("div");
@@ -186,9 +158,7 @@ function clearHide(): void {
 
 export function hideTooltip(): void {
   clearHide();
-  if (typeof speechSynthesis !== "undefined") {
-    speechSynthesis.cancel();
-  }
+  cancelSpeech();
   if (shadow) shadow.innerHTML = "";
 }
 
@@ -252,7 +222,7 @@ export function showTooltip(
       hint.textContent = "Áudio não disponível neste navegador";
       return;
     }
-    speakWord(payload.en, payload.speakLang || "en");
+    speakText(payload.en, payload.speakLang || "en");
   });
 
   const phoneticEl = document.createElement("span");
@@ -260,7 +230,7 @@ export function showTooltip(
   if (payload.phonetic) {
     phoneticEl.textContent = payload.phonetic;
     phoneticEl.title =
-      "Como se pronuncia a palavra no idioma alvo (fonética aproximada na sua língua)";
+      "Como pronunciar a palavra em inglês, escrito à brasileira (ex.: gate → gueit)";
   }
 
   pronounce.append(speakBtn, phoneticEl);

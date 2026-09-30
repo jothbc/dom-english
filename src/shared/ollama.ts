@@ -1,3 +1,7 @@
+import {
+  buildTranslationSystemPrompt,
+  type TutorChatMessage,
+} from "./tutor.js";
 import type {
   CefrLevel,
   LlmConfig,
@@ -103,12 +107,13 @@ function foldLetters(s: string): string {
 
 /**
  * Informal phonetic of the TARGET word for the learner's orthography.
- * Rejects IPA and "phonetics" that are just the target spelled with accents
- * (e.g. volume → volumë), which do not teach the foreign pronunciation.
+ * Rejects IPA, accent-only copies of the target (volume→volumë), and
+ * "phonetics" that are really the source term (gate/portão → pörtão).
  */
 function parsePhonetic(
   raw: unknown,
-  translation: string
+  translation: string,
+  term?: string
 ): string | undefined {
   if (typeof raw !== "string") return undefined;
   let p = raw.trim().replace(/^[/[\(]+|[/\]\)]+$/g, "").trim();
@@ -118,8 +123,10 @@ function parsePhonetic(
   const foldedPh = foldLetters(p);
   const foldedTr = foldLetters(translation);
   if (!foldedPh) return undefined;
-  // Same letters as the English word → not a useful BR respelling
+  // Same letters as the target word → not a useful learner respelling
   if (foldedPh === foldedTr) return undefined;
+  // Same letters as the source term → Portuguese word, not English sound
+  if (term && foldedPh === foldLetters(term)) return undefined;
   return p;
 }
 
@@ -139,7 +146,8 @@ function parsePairs(list: unknown, limit = MAX_THEME_WORDS): SuggestedPair[] {
     if (/[.!?。]/.test(term) || /[.!?。]/.test(translation)) continue;
     const phonetic = parsePhonetic(
       o.phonetic ?? o.pronunciation ?? o.respelling,
-      translation
+      translation,
+      term
     );
     out.push({
       term,
@@ -167,13 +175,15 @@ function phoneticPromptExamples(langFrom: string, langTo: string): string {
   const from = langFrom.toLowerCase();
   const to = langTo.toLowerCase();
   if (from === "pt" && to === "en") {
-    return `Examples (English sound → Brazilian respelling):
-  - uncle → âncou (NOT "uncle")
-  - volume → vólium (NOT "volumë" / NOT "volume" — English sounds like VAH-lee-uhm)
+    return `Examples (English TARGET sound → how a Brazilian would write that sound):
+  - gate (PT term "portão") → gueit (NOT "portão" / NOT "pörtão" — that is Portuguese)
+  - uncle → âncou (NOT "uncle" / NOT "tio")
+  - volume → vólium (NOT "volumë" / NOT "volume")
   - chocolate → chóclêt (NOT Portuguese "chocolate")
   - people → píipou
   - manager → mênijer
-  - folder → fóuder`;
+  - folder → fóuder
+NEVER put the Portuguese term (or a lightly accented copy of it) in "phonetic".`;
   }
   if (from === "en" && to === "pt") {
     return `Examples (Portuguese sound → English respelling):
@@ -189,13 +199,25 @@ function phoneticPromptExamples(langFrom: string, langTo: string): string {
   return `Spell how the "${to}" word sounds using ordinary "${from}" letters so the learner can approximate the foreign pronunciation.`;
 }
 
-async function chatJson(opts: {
+interface ChatTurn {
+  role: "system" | "user" | "assistant";
+  content: string;
+}
+
+/** Drop leaked reasoning blocks from models that ignore think:false. */
+function stripThink(raw: string): string {
+  return raw.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+}
+
+async function postChat(opts: {
   config: LlmConfig;
-  system: string;
-  user: string;
+  messages: ChatTurn[];
   timeoutMs?: number;
   temperature?: number;
-}): Promise<Record<string, unknown>> {
+  /** When true, ask Ollama for a JSON object (vocabulary generation). */
+  json?: boolean;
+  timeoutMessage?: string;
+}): Promise<string> {
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -209,19 +231,19 @@ async function chatJson(opts: {
       body: JSON.stringify({
         model: opts.config.model,
         stream: false,
-        format: "json",
         think: false,
+        ...(opts.json ? { format: "json" as const } : {}),
         options: { temperature: opts.temperature ?? 0.45 },
-        messages: [
-          { role: "system", content: opts.system },
-          { role: "user", content: opts.user },
-        ],
+        messages: opts.messages,
       }),
     });
   } catch (err) {
     clearTimeout(timer);
     if (err instanceof Error && err.name === "AbortError") {
-      throw new OllamaError("Ollama timeout — try qwen3:8b or a shorter theme");
+      throw new OllamaError(
+        opts.timeoutMessage ??
+          "Ollama timeout — try qwen3:8b or a shorter theme"
+      );
     }
     throw new OllamaError("Ollama offline? Start it and check the URL.");
   }
@@ -237,8 +259,87 @@ async function chatJson(opts: {
   const data = (await res.json()) as ChatResponse;
   if (data.error) throw new OllamaError(data.error);
   const content = data.message?.content ?? "";
-  if (!content) throw new OllamaError("Empty model response");
+  if (!content.trim()) throw new OllamaError("Empty model response");
+  return content;
+}
+
+async function chatJson(opts: {
+  config: LlmConfig;
+  system: string;
+  user: string;
+  timeoutMs?: number;
+  temperature?: number;
+}): Promise<Record<string, unknown>> {
+  const content = await postChat({
+    config: opts.config,
+    timeoutMs: opts.timeoutMs,
+    temperature: opts.temperature,
+    json: true,
+    messages: [
+      { role: "system", content: opts.system },
+      { role: "user", content: opts.user },
+    ],
+  });
   return parseJsonObject(content);
+}
+
+/**
+ * One free-text tutor turn (not JSON). `messages` is prior user/assistant
+ * history; `system` is sent separately on every call.
+ */
+export async function chatTutorTurn(opts: {
+  config: LlmConfig;
+  system: string;
+  messages: TutorChatMessage[];
+  timeoutMs?: number;
+}): Promise<string> {
+  const content = await postChat({
+    config: opts.config,
+    timeoutMs: opts.timeoutMs ?? 45_000,
+    temperature: 0.7,
+    json: false,
+    timeoutMessage: "Ollama timeout — the tutor took too long to answer",
+    messages: [
+      { role: "system", content: opts.system },
+      ...opts.messages.map((m) => ({
+        role: m.role,
+        content: m.content,
+      })),
+    ],
+  });
+  const spoken = stripThink(content);
+  if (!spoken) throw new OllamaError("Empty model response");
+  if (spoken.length <= 800) return spoken;
+  return `${spoken.slice(0, 800).trim()}…`;
+}
+
+/** Plain translation of one tutor line into the learner's language. */
+export async function translateTutorLine(opts: {
+  config: LlmConfig;
+  text: string;
+  langFrom: string;
+  langTo: string;
+}): Promise<string> {
+  const text = opts.text.trim().slice(0, 800);
+  if (!text) throw new OllamaError("Empty text");
+  const content = await postChat({
+    config: opts.config,
+    timeoutMs: 30_000,
+    temperature: 0.2,
+    json: false,
+    timeoutMessage: "Ollama timeout — the translation took too long",
+    messages: [
+      {
+        role: "system",
+        content: buildTranslationSystemPrompt(opts.langFrom, opts.langTo),
+      },
+      { role: "user", content: text },
+    ],
+  });
+  const translated = stripThink(content);
+  if (!translated) throw new OllamaError("Empty model response");
+  if (translated.length <= 800) return translated;
+  return `${translated.slice(0, 800).trim()}…`;
 }
 
 function normalizeExcludeTerm(term: string): string {
@@ -303,11 +404,12 @@ Rules:
 - Prefer words at ${level}; allow a little stretch toward the next level, never jump two levels
 - term = word/short phrase (1-3 words) in language "${opts.langFrom}" that learners will encounter on pages
 - translation = equivalent in language "${opts.langTo}" appropriate for CEFR ${level}
-- phonetic = how the TRANSLATION sounds when spoken in ${target}, respelt with ordinary ${learner} letters so a ${learner} speaker can approximate that foreign sound
-  - Think: "how would I write the ${target} pronunciation for a Brazilian/learner notebook?" — NOT how the cognate is read in ${learner}
+- phonetic = how the TRANSLATION (${target} word) sounds, respelt with ordinary ${learner} letters so the learner can say that foreign word aloud
+  - Think: "termo PT é portão, translation EN é gate → phonetic is gueit" (how a Brazilian approximates the ENGLISH sound)
+  - phonetic is NEVER the ${learner} term, NEVER a styled copy of "term" (portão→pörtão is WRONG)
   - NEVER IPA, never slash notation (/…/)
   - NEVER copy the translation with only accent marks (volume→volumë is WRONG)
-  - NEVER use the ${learner} pronunciation of a cognate; use the ${target} pronunciation
+  - NEVER use the ${learner} pronunciation of a cognate; encode the ${target} sound
   - Keep phonetic short (about 1–4 syllables of informal spelling)
 ${phoneticExamples}
 - Return exactly ${wordCount} useful NEW pairs (no sentences, no proper names as terms)
@@ -319,7 +421,7 @@ ${phoneticExamples}
   const user = `Learning theme: "${theme}"
 CEFR level: ${level}
 Language pair: ${opts.langFrom} → ${opts.langTo} (learner speaks ${opts.langFrom}; learning ${opts.langTo})
-For each pair, phonetic must encode the ${opts.langTo} pronunciation of "translation" using ${opts.langFrom} spelling habits (e.g. PT learner + EN word "volume" → phonetic "vólium", never "volumë").
+For each pair, phonetic = EN sound of "translation" in ${opts.langFrom} letters (gate→gueit, volume→vólium). Never reuse "term" as phonetic (portão/pörtão is wrong for gate).
 Batch ${opts.batchIndex + 1}: generate ${wordCount} fresh vocabulary pairs with correct informal phonetics.${excludeBlock}`;
 
   const parsed = await chatJson({
@@ -439,7 +541,8 @@ Output JSON only:
 
 Rules:
 - For each input pair, phonetic = how "translation" sounds in ${target}, respelt with ordinary ${learner} letters
-- Encode the FOREIGN (${target}) pronunciation, NOT how a cognate is read in ${learner}
+- Encode the FOREIGN (${target}) pronunciation of "translation", NOT the ${learner} word in "term"
+- Example: term=portão translation=gate → phonetic=gueit (NOT portão, NOT pörtão)
 - NEVER IPA; NEVER slash notation
 - NEVER copy the translation with only accent marks (volume→volumë is WRONG; use vólium)
 - Keep each phonetic short (1–4 informal syllables)
@@ -449,7 +552,8 @@ ${phoneticExamples}
 /no_think`;
 
     const user = `Language pair: ${opts.langFrom} → ${opts.langTo} (learner speaks ${opts.langFrom})
-Write phonetics for these ${batch.length} existing words:
+Write how each TRANSLATION sounds in ${opts.langFrom} letters (English word → Brazilian notebook spelling). Never echo the term field.
+Words:
 ${listed}`;
 
     const parsed = await chatJson({
@@ -476,7 +580,8 @@ ${listed}`;
       ).trim();
       const phonetic = parsePhonetic(
         o.phonetic ?? o.pronunciation ?? o.respelling,
-        translation
+        translation,
+        term
       );
       if (!translation || !phonetic) continue;
       const key = `${term.toLowerCase()}::${translation.toLowerCase()}`;
