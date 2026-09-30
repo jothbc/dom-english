@@ -5,6 +5,7 @@ import {
   chatTutorTurn,
   generatePhoneticsForPairs,
   generateThemePack,
+  judgeLearnerUsage,
   testOllamaConnection,
   translateTutorLine,
 } from "../shared/ollama.js";
@@ -21,6 +22,7 @@ import {
 } from "../shared/storage.js";
 import {
   TUTOR_BOOTSTRAP_USER,
+  TUTOR_NEXT_WORD_WINDOW,
   buildTutorSystemPrompt,
   capTutorHistory,
   sanitizeTutorHistory,
@@ -49,7 +51,8 @@ type IncomingMessage =
       history?: unknown;
       userText?: unknown;
     }
-  | { type: "dom-english-voice-translate"; text?: unknown };
+  | { type: "dom-english-voice-translate"; text?: unknown }
+  | { type: "dom-english-voice-review"; history?: unknown };
 
 function mentionedInChat(
   blob: string,
@@ -90,7 +93,7 @@ async function tutorSystemFromStorage(
     else unusedToday.push(hint);
   }
 
-  const nextWords: TutorWordHint[] =
+  const queued =
     unusedToday.length > 0
       ? []
       : lexicon
@@ -107,9 +110,14 @@ async function tutorSystemFromStorage(
           .sort((a, b) => {
             const rank = (status: string) => (status === "reinforce" ? 0 : 1);
             return rank(a.status) - rank(b.status);
-          })
-          .slice(0, 12)
-          .map((item) => toHint(item.word.pt, item.word.en));
+          });
+  const nextWords: TutorWordHint[] = queued
+    .slice(0, TUTOR_NEXT_WORD_WINDOW)
+    .map((item) => toHint(item.word.pt, item.word.en));
+  const nextWordsRemaining = Math.max(
+    0,
+    queued.length - nextWords.length
+  );
 
   const system = buildTutorSystemPrompt({
     langFrom: data.activeLangPair.from,
@@ -119,6 +127,7 @@ async function tutorSystemFromStorage(
     todayWords: unusedToday,
     usedWords: usedToday,
     nextWords,
+    nextWordsRemaining,
   });
   return {
     system,
@@ -260,6 +269,48 @@ chrome.runtime.onMessage.addListener((msg: IncomingMessage, _sender, sendRespons
         sendResponse({
           ok: false,
           error: err instanceof Error ? err.message : "Tutor turn failed",
+        });
+      }
+    })();
+    return true;
+  }
+
+  if (msg?.type === "dom-english-voice-review") {
+    void (async () => {
+      try {
+        const session = sanitizeTutorHistory(msg.history);
+        const userLines = session
+          .filter((message) => message.role === "user")
+          .map((message) => message.content);
+        const userBlob = userLines.join("\n");
+        const data = await loadStorage();
+        const lexicon = await getLexicon(data.activeLangPair);
+        const candidates = lexicon
+          .filter((word) => {
+            const status = data.wordStates[word.id] ?? word.status;
+            return (
+              status === "learning" &&
+              (textMentionsPhrase(userBlob, word.en) ||
+                textMentionsPhrase(userBlob, word.pt))
+            );
+          })
+          .slice(0, 40)
+          .map((word) => ({
+            id: word.id,
+            term: word.pt,
+            translation: word.en,
+          }));
+        const learnedIds = await judgeLearnerUsage({
+          config: data.llmConfig,
+          words: candidates,
+          userLines,
+        });
+        sendResponse({ ok: true, learnedIds });
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : "Usage review failed",
+          learnedIds: [],
         });
       }
     })();

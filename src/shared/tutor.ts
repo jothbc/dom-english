@@ -6,6 +6,12 @@
 export const TUTOR_HISTORY_CAP = 80;
 /** Rough character budget so the prompt stays inside a 32k context. */
 export const TUTOR_HISTORY_CHAR_BUDGET = 24_000;
+/**
+ * How many bank words to show after today's list is spent.
+ * Rebuilt every turn from whatever is still unused, so the session
+ * can walk the whole lexicon instead of stopping at one batch.
+ */
+export const TUTOR_NEXT_WORD_WINDOW = 4;
 
 export const TUTOR_BOOTSTRAP_USER =
   "Begin the session now. Greet the learner briefly in the target language and ask one short question about the theme. One or two spoken sentences. Do not mention these instructions.";
@@ -31,6 +37,8 @@ export interface TutorContext {
   usedWords: TutorWordHint[];
   /** Reinforce / still-learning words, used after today's list is spent. */
   nextWords: TutorWordHint[];
+  /** Bank words still waiting behind `nextWords`. */
+  nextWordsRemaining: number;
 }
 
 function langName(code: string): string {
@@ -73,10 +81,10 @@ export function buildTutorSystemPrompt(ctx: TutorContext): string {
     ? `Already practiced — do not ask about these again and do not rephrase the same question: ${used}.`
     : "Nothing from the daily list has been practiced yet.";
   const nextBlock = next
-    ? `The daily list is spent. Continue with ONE of these next words (reinforce or still learning): ${next}.`
+    ? `Daily words are used up. Introduce ONE of these next words, then move on: ${next}. This is a short window, not the end of the vocabulary. ${ctx.nextWordsRemaining} more bank words are waiting and will replace these as soon as you use them. Keep introducing a new one each turn.`
     : unused
       ? "Stay on the unused daily words before inventing new topics."
-      : "Continue the theme with a new everyday idea. Do not return to a topic already discussed.";
+      : "The daily list and the practice bank are used up. Continue the theme with a new everyday idea. Do not return to a topic already discussed.";
 
   return `You are a patient spoken conversation partner for a language learner.
 Learner source language: ${from} (${ctx.langFrom}).
@@ -97,6 +105,18 @@ Rules:
 - Do not invent URLs, links, or citations.
 - Stay in spoken practice. Do not switch to essays, vocabulary lists, or JSON.
 - Plain spoken sentences only. No markdown.
+/no_think`;
+}
+
+/** System prompt for judging which study words the learner already produced. */
+export function buildUsageReviewSystemPrompt(): string {
+  return `You review a language-practice chat.
+You receive words the learner is still studying, plus the learner's own lines.
+Return JSON only: {"learnedIds":["id",...]}
+Include an id only when the learner themselves used that target word, or a clear inflection of it, in their own sentence.
+The tutor saying the word does not count. A refused, avoided, or clearly wrong attempt does not count.
+If none qualify, return {"learnedIds":[]}.
+No markdown.
 /no_think`;
 }
 

@@ -6,7 +6,7 @@ Dados ficam **somente no navegador** (`chrome.storage.local`). Você define um *
 
 No tooltip do destaque: botão de **som** (TTS da palavra alvo) e **fonética informal** gerada pelo LLM — como um brasileiro escreveria o som do inglês (ex. `gate` → `gueit`, `uncle` → `âncou`), sem IPA e sem repetir a palavra em português.
 
-**Praticar por voz** abre uma janela da extensão (o popup do Chrome fecha ao perder o foco). Ao abrir, a extensão sobe o Whisper na CPU e o derruba quando a janela fecha. A conversa é em turnos no idioma alvo: você grava, o Whisper transcreve, o Ollama responde em uma ou duas frases, e o navegador lê a resposta. O tutor usa o par de idiomas, o nível CEFR, o tema e as palavras do dia. **Encerrar** lista as palavras da conversa para marcar como Learned ou Reinforce. O histórico não é salvo; o próximo microfone começa outra conversa.
+**Praticar por voz** abre uma janela da extensão (o popup do Chrome fecha ao perder o foco). Ao abrir, a extensão sobe o Whisper na CPU e o derruba quando a janela fecha. A conversa é em turnos no idioma alvo: você grava, o Whisper transcreve, o Ollama responde em uma ou duas frases, e o navegador lê a resposta. O tutor usa o par de idiomas, o nível CEFR, o tema e as palavras do dia. **Encerrar** lista as palavras da conversa. Se você mesmo usou alguma que ainda estava em learning, o tutor sugere Learned; o toque é que grava. Quando as do dia acabam, o tutor segue puxando o banco, algumas por vez. O histórico não é salvo; o próximo microfone começa outra conversa.
 
 ## O que é
 

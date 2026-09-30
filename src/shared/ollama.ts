@@ -1,5 +1,6 @@
 import {
   buildTranslationSystemPrompt,
+  buildUsageReviewSystemPrompt,
   type TutorChatMessage,
 } from "./tutor.js";
 import type {
@@ -311,6 +312,35 @@ export async function chatTutorTurn(opts: {
   if (!spoken) throw new OllamaError("Empty model response");
   if (spoken.length <= 800) return spoken;
   return `${spoken.slice(0, 800).trim()}…`;
+}
+
+/**
+ * Which still-learning words the learner actually produced.
+ * Ids outside `words` are dropped.
+ */
+export async function judgeLearnerUsage(opts: {
+  config: LlmConfig;
+  words: Array<{ id: string; term: string; translation: string }>;
+  userLines: string[];
+}): Promise<string[]> {
+  if (!opts.words.length || !opts.userLines.length) return [];
+  const listing = opts.words
+    .map((word) => `${word.id} | ${word.term} → ${word.translation}`)
+    .join("\n");
+  const speech = opts.userLines.join("\n").slice(0, 12_000);
+  const data = await chatJson({
+    config: opts.config,
+    system: buildUsageReviewSystemPrompt(),
+    user: `Study words:\n${listing}\n\nLearner lines:\n${speech}`,
+    timeoutMs: 45_000,
+    temperature: 0.1,
+  });
+  const raw = data.learnedIds;
+  if (!Array.isArray(raw)) return [];
+  const allowed = new Set(opts.words.map((word) => word.id));
+  return raw.filter(
+    (id): id is string => typeof id === "string" && allowed.has(id)
+  );
 }
 
 /** Plain translation of one tutor line into the learner's language. */

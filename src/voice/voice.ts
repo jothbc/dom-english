@@ -573,12 +573,30 @@ async function boot(): Promise<void> {
 }
 
 async function showSessionReview(session: TutorChatMessage[]): Promise<void> {
+  setBanner("Olhando as palavras que você usou…");
   const blob = session.map((message) => message.content).join("\n");
-  const [lexicon, data] = await Promise.all([getLexicon(), loadStorage()]);
+  const [lexicon, data, review] = await Promise.all([
+    getLexicon(),
+    loadStorage(),
+    chrome.runtime
+      .sendMessage({
+        type: "dom-english-voice-review",
+        history: session,
+      })
+      .catch(() => ({ learnedIds: [] as string[] })),
+  ]);
+  const suggested = new Set(
+    Array.isArray(review?.learnedIds) ? review.learnedIds : []
+  );
   const hits = lexicon.filter(
     (word) =>
       textMentionsPhrase(blob, word.en) || textMentionsPhrase(blob, word.pt)
   );
+  const suggestedCount = hits.filter(
+    (word) =>
+      suggested.has(word.id) &&
+      (data.wordStates[word.id] ?? word.status) === "learning"
+  ).length;
 
   const card = document.createElement("li");
   card.className = "turn review-card";
@@ -586,17 +604,28 @@ async function showSessionReview(session: TutorChatMessage[]): Promise<void> {
   who.className = "who";
   who.textContent = "Palavras desta conversa";
   const note = document.createElement("p");
-  note.textContent = hits.length
-    ? "Marque as que você quer guardar. O próximo microfone começa uma conversa nova."
-    : "Nenhuma palavra do banco apareceu. O próximo microfone começa uma conversa nova.";
+  note.textContent = !hits.length
+    ? "Nenhuma palavra do banco apareceu. O próximo microfone começa uma conversa nova."
+    : suggestedCount
+      ? "As que você mesmo usou estão marcadas como “parece learned”. Toque para guardar. O próximo microfone começa uma conversa nova."
+      : "Marque as que você quer guardar. O próximo microfone começa uma conversa nova.";
   card.append(who, note);
 
   for (const word of hits) {
     let status: WordStatus = data.wordStates[word.id] ?? word.status;
+    const usedByLearner = suggested.has(word.id) && status === "learning";
     const row = document.createElement("div");
     row.className = "review-word";
+    const text = document.createElement("div");
     const label = document.createElement("span");
     label.textContent = `${word.pt} → ${word.en}`;
+    text.appendChild(label);
+    if (usedByLearner) {
+      const hint = document.createElement("span");
+      hint.className = "review-used";
+      hint.textContent = "Você usou — parece learned";
+      text.appendChild(hint);
+    }
 
     const actions = document.createElement("div");
     actions.className = "review-actions";
@@ -629,16 +658,20 @@ async function showSessionReview(session: TutorChatMessage[]): Promise<void> {
             button.disabled = false;
           });
       });
+      if (usedByLearner && choice.key === "learned") {
+        button.classList.add("suggested");
+      }
       buttons.set(choice.key, button);
       actions.appendChild(button);
     }
     paint();
-    row.append(label, actions);
+    row.append(text, actions);
     card.appendChild(row);
   }
 
   transcriptEl.appendChild(card);
   transcriptEl.scrollTop = transcriptEl.scrollHeight;
+  setBanner("");
 }
 
 async function endSession(): Promise<void> {
