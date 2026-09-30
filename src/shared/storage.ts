@@ -63,6 +63,25 @@ export function effectiveTheme(theme: string): string {
   return t || DEFAULT_EVERYDAY_THEME;
 }
 
+/** Drop phonetics that are just the target word with accents (volume→volumë). */
+function sanitizeStoredPhonetic(
+  raw: string | undefined,
+  translation: string
+): string | undefined {
+  if (!raw) return undefined;
+  const p = raw.trim();
+  if (!p) return undefined;
+  const fold = (s: string) =>
+    s
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9\s]/g, "")
+      .trim();
+  if (fold(p) === fold(translation)) return undefined;
+  return p;
+}
+
 function clampQuota(n: unknown): number {
   const v = typeof n === "number" ? n : DEFAULT_DAILY_QUOTA;
   return Math.min(MAX_DAILY_QUOTA, Math.max(MIN_DAILY_QUOTA, Math.round(v)));
@@ -116,10 +135,15 @@ function normalizeCustomWords(raw: unknown): WordPair[] {
       w.source === "llm" || w.source === "user" || w.source === "builtin"
         ? w.source
         : "llm";
+    const en = w.en.trim();
     out.push({
       id: w.id,
       pt: w.pt.trim(),
-      en: w.en.trim(),
+      en,
+      phonetic: sanitizeStoredPhonetic(
+        typeof w.phonetic === "string" ? w.phonetic : undefined,
+        en
+      ),
       status: (w.status as WordStatus) || "learning",
       source,
       langFrom: typeof w.langFrom === "string" ? w.langFrom : undefined,
@@ -304,7 +328,6 @@ export async function setActiveLangPair(pair: LangPair): Promise<void> {
       to: pair.to.toLowerCase(),
     },
     wordsShownToday: [],
-    // Force theme pack refresh for the new language pair
     themePackDayKey: "",
   });
 }
@@ -330,10 +353,6 @@ export async function setLearningTheme(theme: string): Promise<void> {
   const trimmed = theme.trim();
   await chrome.storage.local.set({
     learningTheme: trimmed,
-    // Invalidate pack so the next generate uses the new theme
-    themePackDayKey: "",
-    themePackTheme: "",
-    themePackLevel: "",
   });
 }
 
@@ -341,63 +360,213 @@ export async function setProficiencyLevel(level: CefrLevel): Promise<void> {
   const next = normalizeCefr(level);
   await chrome.storage.local.set({
     proficiencyLevel: next,
-    themePackDayKey: "",
-    themePackLevel: "",
   });
 }
 
-function slugId(term: string, translation: string): string {
-  const base = `${term}-${translation}`
-    .toLowerCase()
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-|-$/g, "")
-    .slice(0, 48);
-  return `theme-${base || "word"}-${Math.random().toString(36).slice(2, 8)}`;
+/** Normalize source-language term for dedupe keys. */
+export function normalizeTerm(term: string): string {
+  return term.trim().toLowerCase();
 }
 
-/** Replace theme vocabulary + suggested links from an LLM pack. */
-export async function applyThemePack(opts: {
+/** Stable id / dedupe key: langFrom + normalized term. */
+export function termKey(langFrom: string, term: string): string {
+  return `${langFrom.toLowerCase()}:${normalizeTerm(term)}`;
+}
+
+/**
+ * All known source terms for a language (customWords + matching builtins).
+ * Used to exclude duplicates from LLM generation and merge.
+ */
+export function collectExistingTerms(
+  data: StorageData,
+  langFrom?: string
+): string[] {
+  const from = (langFrom ?? data.activeLangPair.from).toLowerCase();
+  const seen = new Set<string>();
+
+  for (const w of data.customWords) {
+    const wFrom = (w.langFrom ?? "pt").toLowerCase();
+    if (wFrom !== from) continue;
+    const t = normalizeTerm(w.pt);
+    if (t) seen.add(t);
+  }
+
+  for (const w of WORD_LIST) {
+    const wFrom = (w.langFrom ?? "pt").toLowerCase();
+    if (wFrom !== from) continue;
+    const t = normalizeTerm(w.pt);
+    if (t) seen.add(t);
+  }
+
+  return [...seen];
+}
+
+export interface MergeThemePackResult {
+  added: number;
+  skipped: number;
+  totalForLang: number;
+}
+
+export interface UpdatePhoneticsResult {
+  updated: number;
+  total: number;
+  missing: number;
+}
+
+/**
+ * Apply regenerated phonetics onto customWords for the active language pair.
+ * Matches by termKey (langFrom + term).
+ */
+export async function applyPhoneticsToCustomWords(
+  items: Array<{ term: string; translation: string; phonetic: string }>
+): Promise<UpdatePhoneticsResult> {
+  const data = await loadStorage();
+  const langFrom = data.activeLangPair.from;
+  const byTerm = new Map<string, string>();
+  for (const item of items) {
+    const ph = sanitizeStoredPhonetic(item.phonetic, item.translation);
+    if (!ph) continue;
+    byTerm.set(termKey(langFrom, item.term), ph);
+  }
+
+  let updated = 0;
+  let total = 0;
+  const next = data.customWords.map((w) => {
+    const wFrom = (w.langFrom ?? "pt").toLowerCase();
+    if (wFrom !== langFrom) return w;
+    total++;
+    const key = termKey(langFrom, w.pt);
+    const phonetic = byTerm.get(key);
+    if (!phonetic || phonetic === w.phonetic) return w;
+    updated++;
+    return { ...w, phonetic };
+  });
+
+  if (updated > 0) {
+    await chrome.storage.local.set({ customWords: next });
+  }
+
+  const missing = Math.max(0, total - updated);
+  return { updated, total, missing };
+}
+
+/**
+ * Which customWords (active lang) still need a usable phonetic.
+ */
+export async function listWordsNeedingPhonetic(): Promise<
+  Array<{ term: string; translation: string }>
+> {
+  const data = await loadStorage();
+  const langFrom = data.activeLangPair.from;
+  const out: Array<{ term: string; translation: string }> = [];
+  for (const w of data.customWords) {
+    if ((w.langFrom ?? "pt").toLowerCase() !== langFrom) continue;
+    const ok = sanitizeStoredPhonetic(w.phonetic, w.en);
+    if (ok) continue;
+    out.push({ term: w.pt, translation: w.en });
+  }
+  return out;
+}
+
+/**
+ * All customWords for active lang (force full phonetic refresh).
+ */
+export async function listWordsForPhoneticRefresh(): Promise<
+  Array<{ term: string; translation: string }>
+> {
+  const data = await loadStorage();
+  const langFrom = data.activeLangPair.from;
+  return data.customWords
+    .filter((w) => (w.langFrom ?? "pt").toLowerCase() === langFrom)
+    .map((w) => ({ term: w.pt, translation: w.en }));
+}
+
+/**
+ * Append new LLM pairs into customWords. Never overwrites existing termKeys.
+ * Does not write practice-site links. Drops phonetics that are cognate lookalikes.
+ */
+export async function mergeThemePack(opts: {
   theme: string;
   level: CefrLevel;
   pairs: SuggestedPair[];
-  links: SuggestedLink[];
-}): Promise<void> {
+}): Promise<MergeThemePackResult> {
   const data = await loadStorage();
   const day = todayKey();
   const level = normalizeCefr(opts.level);
-  const words: WordPair[] = [];
-  const seen = new Set<string>();
+  const langFrom = data.activeLangPair.from;
+  const langTo = data.activeLangPair.to;
+  const themeTag = effectiveTheme(opts.theme).trim();
+
+  const existingKeys = new Set(
+    data.customWords
+      .filter((w) => (w.langFrom ?? "pt").toLowerCase() === langFrom)
+      .map((w) => termKey(langFrom, w.pt))
+  );
+  // Also block builtins so we do not duplicate the fallback lexicon
+  for (const w of WORD_LIST) {
+    if ((w.langFrom ?? "pt").toLowerCase() !== langFrom) continue;
+    existingKeys.add(termKey(langFrom, w.pt));
+  }
+
+  const merged = [...data.customWords];
+  let added = 0;
+  let skipped = 0;
+  const batchSeen = new Set<string>();
 
   for (const p of opts.pairs) {
     const pt = p.term.trim();
     const en = p.translation.trim();
-    if (!pt || !en) continue;
-    const key = pt.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    words.push({
-      id: slugId(pt, en),
+    if (!pt || !en) {
+      skipped++;
+      continue;
+    }
+    const key = termKey(langFrom, pt);
+    if (batchSeen.has(key) || existingKeys.has(key)) {
+      skipped++;
+      continue;
+    }
+    batchSeen.add(key);
+    existingKeys.add(key);
+    const phonetic = sanitizeStoredPhonetic(p.phonetic, en);
+    merged.push({
+      id: key,
       pt,
       en,
+      ...(phonetic ? { phonetic } : {}),
       status: "learning",
       source: "llm",
-      langFrom: data.activeLangPair.from,
-      langTo: data.activeLangPair.to,
-      tags: [opts.theme.trim(), level],
+      langFrom,
+      langTo,
+      tags: [themeTag, level],
     });
+    added++;
   }
+
+  const totalForLang = merged.filter(
+    (w) => (w.langFrom ?? "pt").toLowerCase() === langFrom
+  ).length;
 
   await chrome.storage.local.set({
     proficiencyLevel: level,
-    customWords: words,
-    suggestedLinks: opts.links,
+    customWords: merged,
+    suggestedLinks: [],
     themePackDayKey: day,
-    themePackTheme: effectiveTheme(opts.theme).toLowerCase(),
+    themePackTheme: themeTag.toLowerCase(),
     themePackLevel: level,
+    // New pack should reshuffle today's list from the enlarged pool
     wordsShownToday: [],
   });
+
+  return { added, skipped, totalForLang };
+}
+
+/** @deprecated Use mergeThemePack — kept name alias for older call sites. */
+export async function applyThemePack(opts: {
+  theme: string;
+  level: CefrLevel;
+  pairs: SuggestedPair[];
+}): Promise<MergeThemePackResult> {
+  return mergeThemePack(opts);
 }
 
 export async function clearThemePack(): Promise<void> {
@@ -409,18 +578,6 @@ export async function clearThemePack(): Promise<void> {
     themePackLevel: "",
     wordsShownToday: [],
   });
-}
-
-/** True when we should call the LLM for a fresh theme pack. */
-export function needsThemePackRefresh(data: StorageData): boolean {
-  if (!data.llmConfig.enabled) return false;
-  const theme = effectiveTheme(data.learningTheme);
-  const day = todayKey();
-  if (data.themePackTheme !== theme.toLowerCase()) return true;
-  if (data.themePackLevel !== data.proficiencyLevel) return true;
-  if (data.themePackDayKey !== day) return true;
-  if (!data.customWords.length) return true;
-  return false;
 }
 
 /** Record that words were actually highlighted on a page. */
@@ -544,11 +701,76 @@ async function applyImplicitDayOutcomes(data: StorageData): Promise<{
 /**
  * Pick up to N words for "today". Rotates when the calendar day changes.
  * On day change, applies implicit learned/reinforce from DOM exposure.
- * Priority: SRS due → reinforce → learning → learned.
+ * Priority: SRS due → reinforce → learning.
+ * Status "learned" is never selected (including on a new day).
  */
-export async function getTodaysWords(): Promise<
-  Array<WordPair & { status: WordStatus }>
-> {
+export type TodayWord = WordPair & {
+  status: WordStatus;
+  /** True if this word was highlighted on a page today. */
+  exposed: boolean;
+};
+
+export interface RefillResult {
+  words: TodayWord[];
+  added: number;
+  /** How many slots are still empty after refill (pool exhausted). */
+  shortfall: number;
+  dailyQuota: number;
+}
+
+function pickCandidatesToFill(opts: {
+  lexicon: WordPair[];
+  selectedIds: string[];
+  dailyQuota: number;
+  resolveStatus: (id: string) => WordStatus;
+  srsByWordId: SrsByWordId;
+  dayKey: string;
+  themeKey: string;
+  langFrom: string;
+  langTo: string;
+}): string[] {
+  const {
+    lexicon,
+    selectedIds,
+    dailyQuota,
+    resolveStatus,
+    srsByWordId,
+    dayKey,
+    themeKey,
+    langFrom,
+    langTo,
+  } = opts;
+  const next = [...selectedIds];
+  if (next.length >= dailyQuota) return next;
+
+  const used = new Set(next);
+  const candidates = lexicon
+    .filter((w) => !used.has(w.id) && resolveStatus(w.id) !== "learned")
+    .sort((a, b) => {
+      const rank = (id: string) => {
+        const due = isSrsDue(srsByWordId[id], dayKey);
+        if (due) return 0;
+        const s = resolveStatus(id);
+        if (s === "reinforce") return 1;
+        return 2;
+      };
+      return rank(a.id) - rank(b.id);
+    });
+
+  const seed = hashString(`${dayKey}:${langFrom}-${langTo}:${themeKey}`);
+  const shuffled = seededShuffle(candidates, seed);
+  const dueFirst = [
+    ...shuffled.filter((w) => isSrsDue(srsByWordId[w.id], dayKey)),
+    ...shuffled.filter((w) => !isSrsDue(srsByWordId[w.id], dayKey)),
+  ];
+  for (const w of dueFirst) {
+    if (next.length >= dailyQuota) break;
+    next.push(w.id);
+  }
+  return next;
+}
+
+export async function getTodaysWords(): Promise<TodayWord[]> {
   const data = await loadStorage();
   const key = todayKey();
   let {
@@ -582,36 +804,26 @@ export async function getTodaysWords(): Promise<
   const byId = new Map(lexicon.map((w) => [w.id, w]));
   const resolveStatus = (id: string): WordStatus =>
     wordStates[id] ?? byId.get(id)?.status ?? "learning";
+  const exposedSet = new Set(data.wordsExposedToday);
 
-  let selectedIds = wordsShownToday.filter((id) => byId.has(id));
+  // Drop sticky ids that became learned (or left the lexicon)
+  let selectedIds = wordsShownToday.filter(
+    (id) => byId.has(id) && resolveStatus(id) !== "learned"
+  );
 
+  const beforeLen = selectedIds.length;
   if (selectedIds.length < dailyQuota) {
-    const used = new Set(selectedIds);
-    const candidates = lexicon.filter((w) => !used.has(w.id)).sort((a, b) => {
-      const rank = (id: string) => {
-        const due = isSrsDue(srsByWordId[id], key);
-        if (due) return 0;
-        const s = resolveStatus(id);
-        if (s === "reinforce") return 1;
-        if (s === "learning") return 2;
-        return 3;
-      };
-      return rank(a.id) - rank(b.id);
+    selectedIds = pickCandidatesToFill({
+      lexicon,
+      selectedIds,
+      dailyQuota,
+      resolveStatus,
+      srsByWordId,
+      dayKey: key,
+      themeKey: effectiveTheme(data.learningTheme),
+      langFrom: data.activeLangPair.from,
+      langTo: data.activeLangPair.to,
     });
-
-    const themeKey = effectiveTheme(data.learningTheme);
-    const seed = hashString(
-      `${key}:${data.activeLangPair.from}-${data.activeLangPair.to}:${themeKey}`
-    );
-    const shuffled = seededShuffle(candidates, seed);
-    const dueFirst = [
-      ...shuffled.filter((w) => isSrsDue(srsByWordId[w.id], key)),
-      ...shuffled.filter((w) => !isSrsDue(srsByWordId[w.id], key)),
-    ];
-    for (const w of dueFirst) {
-      if (selectedIds.length >= dailyQuota) break;
-      selectedIds.push(w.id);
-    }
 
     await chrome.storage.local.set({
       lastDayKey: key,
@@ -626,7 +838,12 @@ export async function getTodaysWords(): Promise<
       lastDayKey: key,
       wordsShownToday: selectedIds,
     });
-  } else if (lastDayKey !== data.lastDayKey || wordsShownToday.length === 0) {
+  } else if (
+    lastDayKey !== data.lastDayKey ||
+    wordsShownToday.length !== selectedIds.length ||
+    wordsShownToday.some((id, i) => id !== selectedIds[i]) ||
+    beforeLen !== selectedIds.length
+  ) {
     await chrome.storage.local.set({
       lastDayKey: key,
       wordsShownToday: selectedIds,
@@ -636,9 +853,83 @@ export async function getTodaysWords(): Promise<
   return selectedIds
     .map((id) => {
       const base = byId.get(id)!;
-      return { ...base, status: resolveStatus(id) };
+      return {
+        ...base,
+        status: resolveStatus(id),
+        exposed: exposedSet.has(id),
+      };
     })
     .slice(0, dailyQuota);
+}
+
+/**
+ * Explicitly refill today's sticky list up to dailyQuota (after marking learned).
+ */
+export async function refillTodaysWords(): Promise<RefillResult> {
+  const data = await loadStorage();
+  const key = todayKey();
+  const dailyQuota = data.dailyQuota;
+  const lexicon = await getLexicon(data.activeLangPair);
+  const byId = new Map(lexicon.map((w) => [w.id, w]));
+  const resolveStatus = (id: string): WordStatus =>
+    data.wordStates[id] ?? byId.get(id)?.status ?? "learning";
+  const exposedSet = new Set(data.wordsExposedToday);
+
+  let selectedIds = (data.wordsShownToday ?? []).filter(
+    (id) => byId.has(id) && resolveStatus(id) !== "learned"
+  );
+  const before = selectedIds.length;
+
+  selectedIds = pickCandidatesToFill({
+    lexicon,
+    selectedIds,
+    dailyQuota,
+    resolveStatus,
+    srsByWordId: data.srsByWordId,
+    dayKey: key,
+    themeKey: effectiveTheme(data.learningTheme),
+    langFrom: data.activeLangPair.from,
+    langTo: data.activeLangPair.to,
+  });
+
+  if (selectedIds.length > dailyQuota) {
+    selectedIds = selectedIds.slice(0, dailyQuota);
+  }
+
+  await chrome.storage.local.set({
+    lastDayKey: key,
+    wordsShownToday: selectedIds,
+  });
+
+  const words: TodayWord[] = selectedIds.map((id) => {
+    const base = byId.get(id)!;
+    return {
+      ...base,
+      status: resolveStatus(id),
+      exposed: exposedSet.has(id),
+    };
+  });
+
+  return {
+    words,
+    added: Math.max(0, selectedIds.length - before),
+    shortfall: Math.max(0, dailyQuota - selectedIds.length),
+    dailyQuota,
+  };
+}
+
+/** Lexicon rows for the DB panel (active lang pair). */
+export async function listLexiconForDb(): Promise<
+  Array<WordPair & { status: WordStatus; exposed: boolean }>
+> {
+  const data = await loadStorage();
+  const lexicon = await getLexicon(data.activeLangPair);
+  const exposedSet = new Set(data.wordsExposedToday);
+  return lexicon.map((w) => ({
+    ...w,
+    status: data.wordStates[w.id] ?? w.status ?? "learning",
+    exposed: exposedSet.has(w.id),
+  }));
 }
 
 function hashString(s: string): number {

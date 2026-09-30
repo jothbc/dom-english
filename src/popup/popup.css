@@ -14,28 +14,72 @@
 
 body {
   margin: 0;
-  min-width: 300px;
-  max-width: 340px;
-  max-height: 560px;
+  min-width: 360px;
+  max-width: 400px;
+  max-height: 600px;
   overflow: auto;
   font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
   background: var(--bg);
   color: var(--fg);
 }
 
+body.db-open {
+  max-height: 640px;
+}
+
 main {
   padding: 14px 16px 16px;
 }
 
-header h1 {
+.top-bar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 4px;
+}
+
+.top-titles h1 {
   margin: 0;
   font-size: 18px;
 }
 
 .sub {
-  margin: 2px 0 14px;
+  margin: 2px 0 10px;
   color: var(--muted);
   font-size: 12px;
+}
+
+.icon-actions {
+  display: flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.icon-btn {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--fg);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.icon-btn svg {
+  width: 18px;
+  height: 18px;
+  fill: currentColor;
+}
+
+.icon-btn:hover,
+.icon-btn[aria-expanded="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .field {
@@ -93,11 +137,19 @@ output {
 }
 
 h2 {
-  margin: 0 0 8px;
+  margin: 0;
   font-size: 12px;
   text-transform: uppercase;
   letter-spacing: 0.05em;
   color: var(--muted);
+}
+
+.section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
 }
 
 section {
@@ -124,7 +176,7 @@ section {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 140px;
+  max-height: 200px;
   overflow: auto;
 }
 
@@ -147,6 +199,13 @@ section {
 
 .list .word-meta {
   min-width: 0;
+}
+
+.list .word-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .list .en {
@@ -207,19 +266,17 @@ section {
   border-radius: 999px;
   background: #334155;
   white-space: nowrap;
+  font-weight: 600;
 }
 
-.badge.learning {
-  background: #854d0e;
-  color: #fef08a;
-}
-.badge.learned {
+.badge.seen {
   background: #14532d;
   color: #bbf7d0;
 }
-.badge.reinforce {
-  background: #881337;
-  color: #fecdd3;
+
+.badge.unseen {
+  background: #334155;
+  color: #cbd5e1;
 }
 
 .row-actions {
@@ -227,11 +284,6 @@ section {
   gap: 6px;
   margin-bottom: 8px;
   align-items: center;
-}
-
-.row-actions input[type="text"] {
-  flex: 1;
-  min-width: 0;
 }
 
 .btn {
@@ -252,52 +304,70 @@ section {
   border: 1px solid var(--border);
 }
 
-.btn:hover {
+.btn:hover:not(:disabled) {
   filter: brightness(1.06);
 }
 
-.btn.danger {
-  background: transparent;
-  color: #fda4af;
-  border: 1px solid #881337;
-  padding: 4px 8px;
+.btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.drawer {
+  margin-top: 10px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+
+.db-drawer .db-table-wrap {
+  max-height: 320px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.db-table {
+  width: 100%;
+  border-collapse: collapse;
   font-size: 11px;
 }
 
-.file-btn {
-  display: inline-flex;
-  align-items: center;
+.db-table th,
+.db-table td {
+  padding: 6px 8px;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
 }
 
-.check-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  margin-bottom: 10px;
-  font-weight: 500;
-}
-
-.list.links {
-  max-height: 160px;
-}
-
-.list .link-item {
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-}
-
-.list .link-item a {
-  color: var(--accent);
+.db-table th {
+  position: sticky;
+  top: 0;
+  background: #0b1220;
+  color: var(--muted);
   font-weight: 600;
-  text-decoration: none;
-  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-size: 10px;
+  z-index: 1;
+}
+
+.db-table td.term {
+  font-weight: 600;
+  max-width: 90px;
   word-break: break-word;
 }
 
-.list .link-item a:hover {
-  text-decoration: underline;
+.db-table td.translation {
+  color: var(--muted);
+  max-width: 90px;
+  word-break: break-word;
+}
+
+.db-table select {
+  padding: 4px 6px;
+  font-size: 10px;
+  min-width: 0;
 }
 
 footer {

@@ -17,6 +17,12 @@ export interface WordPair {
   pt: string;
   /** Translation in langTo (historically English). */
   en: string;
+  /**
+   * Informal phonetic spelling of the TARGET word (`en`) for speakers of
+   * langFrom — not IPA. Must encode the TARGET-language pronunciation
+   * (e.g. PT→EN: volume → "vólium", never "volumë").
+   */
+  phonetic?: string;
   status: WordStatus;
   source?: WordSource;
   langFrom?: string;
@@ -49,9 +55,12 @@ export interface LlmConfig {
 export interface SuggestedPair {
   term: string;
   translation: string;
+  /** Informal phonetic of `translation` for speakers of the source language. */
+  phonetic?: string;
   context?: string;
 }
 
+/** @deprecated Kept for migrating older installs; no longer generated. */
 export interface SuggestedLink {
   title: string;
   url: string;
@@ -60,7 +69,6 @@ export interface SuggestedLink {
 
 export interface ThemePack {
   pairs: SuggestedPair[];
-  links: SuggestedLink[];
 }
 
 export interface StorageData {
@@ -77,7 +85,7 @@ export interface StorageData {
   learningTheme: string;
   /** CEFR level for vocabulary difficulty (target language). */
   proficiencyLevel: CefrLevel;
-  /** Sites suggested for practicing today's theme vocabulary. */
+  /** @deprecated Legacy site suggestions; no longer written by generation. */
   suggestedLinks: SuggestedLink[];
   /** Day key when the current theme pack was generated. */
   themePackDayKey: string;
@@ -128,7 +136,7 @@ export const LANG_PAIR_OPTIONS: Array<{
 ];
 
 export const DEFAULT_LLM_CONFIG: LlmConfig = {
-  enabled: false,
+  enabled: true,
   baseUrl: "http://127.0.0.1:11434",
   model: "qwen3:8b",
 };
@@ -140,8 +148,11 @@ export const LLM_MODEL_OPTIONS = [
 ] as const;
 
 export const DEFAULT_SRS_EASE = 2.5;
-/** Vocabulary pool size from one theme generation. */
-export const MAX_THEME_WORDS = 20;
-/** Suggested practice sites per theme pack. */
-export const MIN_THEME_LINKS = 3;
-export const MAX_THEME_LINKS = 5;
+/** Target vocabulary count from one "Gerar palavras" click. */
+export const THEME_PACK_WORD_COUNT = 300;
+/** Words requested per Ollama batch while filling the pack. */
+export const THEME_PACK_BATCH_SIZE = 25;
+/** Max Ollama round-trips per generation (stops early when target is met). */
+export const THEME_PACK_MAX_BATCHES = 20;
+/** Max pairs accepted from a single model response. */
+export const MAX_THEME_WORDS = THEME_PACK_BATCH_SIZE;

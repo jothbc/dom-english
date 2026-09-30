@@ -8,83 +8,127 @@
   </head>
   <body>
     <main>
-      <header>
-        <h1>Dom English</h1>
-        <p class="sub" id="pairLabel">PT → EN no navegador</p>
+      <header class="top-bar">
+        <div class="top-titles">
+          <h1>Dom English</h1>
+          <p class="sub" id="pairLabel">PT → EN no navegador</p>
+        </div>
+        <div class="icon-actions">
+          <button
+            type="button"
+            id="dbToggleBtn"
+            class="icon-btn"
+            title="Banco de palavras"
+            aria-label="Abrir banco de palavras"
+            aria-expanded="false"
+            aria-controls="dbPanel"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                d="M12 3C7 3 3 4.8 3 7v10c0 2.2 4 4 9 4s9-1.8 9-4V7c0-2.2-4-4-9-4zm0 2c4.4 0 7 1.4 7 2s-2.6 2-7 2-7-1.4-7-2 2.6-2 7-2zm0 14c-4.4 0-7-1.4-7-2v-1.6c1.6 1.1 4.3 1.6 7 1.6s5.4-.5 7-1.6V17c0 .6-2.6 2-7 2zm0-5c-4.4 0-7-1.4-7-2v-1.6c1.6 1.1 4.3 1.6 7 1.6s5.4-.5 7-1.6V12c0 .6-2.6 2-7 2z"
+              />
+            </svg>
+          </button>
+          <button
+            type="button"
+            id="configToggleBtn"
+            class="icon-btn"
+            title="Configurar Ollama"
+            aria-label="Abrir configuração Ollama"
+            aria-expanded="false"
+            aria-controls="configPanel"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.1 7.1 0 0 0-1.62-.94l-.36-2.54A.5.5 0 0 0 13.9 2h-3.8a.5.5 0 0 0-.49.42l-.36 2.54c-.58.23-1.12.54-1.62.94l-2.39-.96a.5.5 0 0 0-.6.22L2.72 8.48a.5.5 0 0 0 .12.64l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94L2.84 14.5a.5.5 0 0 0-.12.64l1.92 3.32c.13.23.4.32.64.22l2.39-.96c.5.4 1.04.72 1.62.94l.36 2.54c.05.24.25.42.49.42h3.8c.24 0 .44-.18.49-.42l.36-2.54c.58-.23 1.12-.54 1.62-.94l2.39.96c.24.1.51 0 .64-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.58zM12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7z"
+              />
+            </svg>
+          </button>
+        </div>
       </header>
 
-      <label class="field" for="langPair">
-        Par de idiomas
-        <select id="langPair"></select>
-      </label>
+      <div id="mainPanels">
+        <label class="field" for="langPair">
+          Par de idiomas
+          <select id="langPair"></select>
+        </label>
 
-      <label class="field" for="cefrLevel">
-        Nível (CEFR)
-        <select id="cefrLevel"></select>
-      </label>
-      <p class="hint">
-        Controla se o LLM sugere palavras mais fáceis (A1) ou mais complexas (C2).
-      </p>
+        <label class="field" for="cefrLevel">
+          Nível (CEFR)
+          <select id="cefrLevel"></select>
+        </label>
+        <p class="hint">
+          Controla se o LLM sugere palavras mais fáceis (A1) ou mais complexas (C2).
+        </p>
 
-      <label class="field" for="themeInput">
-        Tema de aprendizado
-        <input
-          id="themeInput"
-          type="text"
-          placeholder="vazio = dia a dia; ex.: viagem, front-end…"
-          autocomplete="off"
-        />
-      </label>
-      <p class="hint">
-        Todo dia o LLM gera palavras desse tema (ou “dia a dia” se vazio) e
-        sites para praticar. Elas alimentam a lista de hoje.
-      </p>
-      <div class="row-actions">
-        <button type="button" id="generateThemeBtn" class="btn">
-          Gerar palavras e sites
-        </button>
+        <label class="field" for="themeInput">
+          Tema de aprendizado
+          <input
+            id="themeInput"
+            type="text"
+            placeholder="vazio = dia a dia; ex.: viagem, front-end…"
+            autocomplete="off"
+          />
+        </label>
+        <p class="hint">
+          Clique em <strong>Gerar palavras</strong> para criar ~300 termos deste
+          tema e nível. Termos já gravados não se repetem. A cota diária sorteia
+          do pool e nunca inclui Learned.
+        </p>
+        <div class="row-actions">
+          <button type="button" id="generateThemeBtn" class="btn">
+            Gerar palavras
+          </button>
+        </div>
+        <p class="hint">Pool neste idioma: <strong id="poolCount">0</strong></p>
+
+        <label class="field" for="quota">
+          Palavras por dia
+          <span class="range-row">
+            <input
+              id="quota"
+              type="range"
+              min="1"
+              max="15"
+              step="1"
+              value="5"
+            />
+            <output id="quotaValue" for="quota">5</output>
+          </span>
+        </label>
+
+        <section class="stats" id="reviewStats" aria-label="Revisão">
+          <h2>Revisão</h2>
+          <div class="stats-row">
+            <span><strong id="statDue">0</strong> due</span>
+            <span><strong id="statLearning">0</strong> learning</span>
+            <span><strong id="statLearned">0</strong> learned</span>
+          </div>
+        </section>
+
+        <section>
+          <div class="section-head">
+            <h2>Hoje</h2>
+            <button type="button" id="refillBtn" class="btn secondary" hidden>
+              Completar
+            </button>
+          </div>
+          <p class="hint">
+            Só palavras <strong>vistas</strong> na página entram no learned
+            automático no dia seguinte.
+          </p>
+          <ul id="todayList" class="list"></ul>
+        </section>
       </div>
 
-      <label class="field" for="quota">
-        Palavras por dia
-        <span class="range-row">
-          <input
-            id="quota"
-            type="range"
-            min="1"
-            max="15"
-            step="1"
-            value="5"
-          />
-          <output id="quotaValue" for="quota">5</output>
-        </span>
-      </label>
-
-      <section class="stats" id="reviewStats" aria-label="Revisão">
-        <h2>Revisão</h2>
-        <div class="stats-row">
-          <span><strong id="statDue">0</strong> due</span>
-          <span><strong id="statLearning">0</strong> learning</span>
-          <span><strong id="statLearned">0</strong> learned</span>
+      <section id="configPanel" class="drawer" hidden>
+        <div class="section-head">
+          <h2>Ollama</h2>
+          <button type="button" id="configCloseBtn" class="btn secondary">
+            Fechar
+          </button>
         </div>
-      </section>
-
-      <section>
-        <h2>Hoje</h2>
-        <ul id="todayList" class="list"></ul>
-      </section>
-
-      <section>
-        <h2>Sites sugeridos</h2>
-        <ul id="linksList" class="list links"></ul>
-      </section>
-
-      <section>
-        <h2>LLM local (Ollama)</h2>
-        <label class="check-row">
-          <input id="llmEnabled" type="checkbox" />
-          Usar LLM para tema e sites
-        </label>
+        <p class="hint">URL e modelo locais usados ao gerar palavras.</p>
         <label class="field" for="llmUrl">
           URL
           <input id="llmUrl" type="url" placeholder="http://127.0.0.1:11434" />
@@ -98,7 +142,46 @@
           <button type="button" id="testOllama" class="btn secondary">
             Testar conexão
           </button>
+          <button type="button" id="refreshPhoneticsBtn" class="btn secondary">
+            Atualizar fonéticas
+          </button>
         </div>
+        <p class="hint">
+          Atualizar fonéticas reescreve a pronúncia do idioma alvo (ex. inglês →
+          “vólium”) para todas as palavras do pool neste par de idiomas.
+        </p>
+      </section>
+
+      <section id="dbPanel" class="drawer db-drawer" hidden>
+        <div class="section-head">
+          <h2>Banco</h2>
+          <button type="button" id="dbCloseBtn" class="btn secondary">
+            Fechar
+          </button>
+        </div>
+        <label class="field" for="dbSearch">
+          Buscar
+          <input
+            id="dbSearch"
+            type="text"
+            placeholder="Filtrar por termo ou tradução…"
+            autocomplete="off"
+          />
+        </label>
+        <div class="db-table-wrap">
+          <table class="db-table" id="dbTable">
+            <thead>
+              <tr>
+                <th>Termo</th>
+                <th>Tradução</th>
+                <th>Status</th>
+                <th>Vista</th>
+              </tr>
+            </thead>
+            <tbody id="dbTableBody"></tbody>
+          </table>
+        </div>
+        <p class="hint" id="dbEmptyHint" hidden>Nenhuma palavra no pool.</p>
       </section>
 
       <footer>

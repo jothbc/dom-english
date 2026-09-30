@@ -2,14 +2,18 @@
 
 Extensão Chrome (Manifest V3) que, enquanto você navega, substitui algumas palavras do idioma de origem por equivalentes no idioma alvo e as destaca. Ao clicar, aparece o termo original e você pode marcar como **Learning**, **Learned** ou **Reinforce**.
 
-Dados ficam **somente no navegador** (`chrome.storage.local`). Você define um **tema** (ex.: tecnologia front-end, viagem); com Ollama local ativo, o LLM gera um pool de palavras desse tema e **3–5 sites** onde essas palavras tendem a aparecer — para você visitar e encontrá-las no contexto.
+Dados ficam **somente no navegador** (`chrome.storage.local`). Você define um **tema** e um **nível CEFR**; com Ollama local ativo, o botão **Gerar palavras** pede ao LLM um pool (~300 termos) desse tema. A cota diária sorteia desse pool e **nunca** inclui palavras com status Learned. Termos já gravados não são gerados de novo.
+
+No tooltip do destaque: botão de **som** (TTS da palavra alvo) e **fonética informal** gerada pelo LLM no alfabeto do seu idioma (ex. PT→EN: `uncle` → `âncou`), sem IPA.
 
 ## O que é
 
 - Tema de aprendizado livre (editável a qualquer momento)
 - Nível CEFR (A1–C2; padrão B1) para calibrar dificuldade do vocabulário
-- LLM local gera vocabulário do tema + links de prática
-- Cota diária (1–15; padrão 5) sorteada do pool do tema
+- LLM local gera ~300 palavras por clique em **Gerar palavras** (sem sites)
+- Fonética informal + TTS no tooltip do highlight
+- Dedupe por termo: o banco é consultado antes/depois da geração
+- Cota diária (1–15; padrão 5) sorteada do pool; Learned excluída
 - Pares de idioma: PT→EN, EN→PT, ES→EN, PT→ES
 - SRS leve (Learning / Learned / Reinforce)
 - Fallback: léxico builtin ~50 pares PT→EN quando não há tema/LLM
@@ -41,18 +45,19 @@ Recarregue a extensão após cada rebuild.
 ollama pull qwen3:8b
 ```
 
-2. No popup: ative **Usar LLM para tema e sites**, teste a conexão.
-3. Escolha o **nível CEFR**, opcionalmente um **tema** (vazio = “dia a dia”) e clique em **Gerar palavras e sites**.
-4. Abra um dos **Sites sugeridos** e navegue — as palavras do dia serão destacadas.
-5. No destaque: a tradução **não** aparece de imediato. Só se clicar em **Mostrar tradução** (sinal de que ainda precisa reforço).
-6. Se a palavra apareceu na página e você **não** pediu a tradução, no dia seguinte ela tende a ir para **learned**.
+2. No popup: ative **Usar LLM para gerar palavras**, teste a conexão.
+3. Escolha o **nível CEFR**, opcionalmente um **tema** (vazio = “dia a dia”) e clique em **Gerar palavras** (pode levar alguns minutos — ~300 termos em lotes).
+4. Navegue em sites no idioma de origem — as palavras do dia serão destacadas.
+5. No destaque: ouça a pronúncia (ícone de som) e veja a fonética informal; a tradução **não** aparece de imediato. Só se clicar em **Mostrar tradução** (sinal de que ainda precisa reforço).
+6. Se a palavra apareceu na página e você **não** pediu a tradução, no dia seguinte ela tende a ir para **learned** e some da cota diária.
 
-Sem LLM, a extensão usa a lista builtin PT→EN.
+Sem LLM, a extensão usa a lista builtin PT→EN (TTS disponível; fonética só após gerar com LLM).
 
 ## Privacidade
 
-- Tema, palavras, links, SRS e config ficam em `chrome.storage.local`.
-- Com LLM ativo, só o tema (e o par de idiomas) vai para o Ollama na sua máquina — não há extração de texto de páginas aleatórias.
+- Tema, palavras, SRS e config ficam em `chrome.storage.local` (com `unlimitedStorage`).
+- Com LLM ativo, só o tema, CEFR, par de idiomas e lista de exclusão vão para o Ollama na sua máquina — não há extração de texto de páginas aleatórias.
+- Áudio usa `speechSynthesis` local do navegador (sem envio a servidores).
 - Permissão de host apenas para `127.0.0.1:11434` / `localhost:11434`.
 - Sync na nuvem não está implementado.
 
@@ -63,9 +68,9 @@ dom-english/
 ├── dist/
 ├── public/manifest.json
 ├── src/
-│   ├── content/       ← highlights + tooltip
+│   ├── content/       ← highlights + tooltip (TTS + fonética)
 │   ├── background/    ← service worker + geração de tema via Ollama
-│   ├── popup/         ← tema, cota, sites, LLM
+│   ├── popup/         ← tema, cota, LLM
 │   ├── data/words.ts  ← fallback builtin
 │   └── shared/        ← storage, SRS, Ollama client
 └── scripts/build.mjs
@@ -75,7 +80,9 @@ dom-english/
 
 ### Feito
 
-- Tema → vocabulário + sites via LLM local
+- Tema → pool de vocabulário via LLM local (botão Gerar palavras)
+- Dedupe no banco + exclusão de Learned na lista do dia
+- Fonética informal + TTS no tooltip
 - Pares de idioma, SRS leve, cota diária
 - Fallback builtin sem LLM
 

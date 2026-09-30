@@ -38,13 +38,24 @@ interface ActiveWord {
   en: string;
   status: WordStatus;
   ptLower: string;
+  phonetic?: string;
+  langTo: string;
 }
 
-let replacementCount = 0;
 let pattern: RegExp | null = null;
 let byPtLower = new Map<string, ActiveWord>();
 const pendingExposed = new Set<string>();
 let exposeFlushTimer: ReturnType<typeof setTimeout> | null = null;
+let rescanTimer: ReturnType<typeof setTimeout> | null = null;
+const pendingRescanRoots = new Set<Node>();
+
+function liveHighlightCount(): number {
+  return document.querySelectorAll(".dom-english-word").length;
+}
+
+function canAddHighlight(): boolean {
+  return liveHighlightCount() < MAX_REPLACEMENTS_PER_PAGE;
+}
 
 function queueExposure(wordId: string): void {
   pendingExposed.add(wordId);
@@ -118,6 +129,8 @@ function wrapMatch(matchText: string, word: ActiveWord): HTMLSpanElement {
   span.dataset.pt = word.pt;
   span.dataset.en = word.en;
   span.dataset.status = word.status;
+  span.dataset.langTo = word.langTo;
+  if (word.phonetic) span.dataset.phonetic = word.phonetic;
   span.setAttribute("tabindex", "0");
   span.setAttribute("role", "button");
   // Do not leak the translation in title/aria — reveal only via tooltip button
@@ -129,7 +142,7 @@ function wrapMatch(matchText: string, word: ActiveWord): HTMLSpanElement {
 }
 
 function processTextNode(textNode: Text): void {
-  if (!pattern || replacementCount >= MAX_REPLACEMENTS_PER_PAGE) return;
+  if (!pattern || !canAddHighlight()) return;
   if (shouldSkipNode(textNode)) return;
 
   const text = textNode.nodeValue;
@@ -145,7 +158,7 @@ function processTextNode(textNode: Text): void {
   let changed = false;
 
   while ((m = pattern.exec(text)) !== null) {
-    if (replacementCount >= MAX_REPLACEMENTS_PER_PAGE) break;
+    if (!canAddHighlight()) break;
     const matched = m[1] ?? m[0];
     const word = byPtLower.get(matched.toLowerCase());
     if (!word) continue;
@@ -155,7 +168,6 @@ function processTextNode(textNode: Text): void {
     }
     frag.appendChild(wrapMatch(matched, word));
     lastIndex = m.index + matched.length;
-    replacementCount++;
     changed = true;
   }
 
@@ -167,11 +179,11 @@ function processTextNode(textNode: Text): void {
 }
 
 function walk(root: Node): void {
+  if (!pattern || !canAddHighlight()) return;
+
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
-      if (replacementCount >= MAX_REPLACEMENTS_PER_PAGE) {
-        return NodeFilter.FILTER_REJECT;
-      }
+      if (!canAddHighlight()) return NodeFilter.FILTER_REJECT;
       if (shouldSkipNode(node)) return NodeFilter.FILTER_REJECT;
       const v = node.nodeValue;
       if (!v || !v.trim()) return NodeFilter.FILTER_REJECT;
@@ -186,8 +198,69 @@ function walk(root: Node): void {
   }
   for (const t of nodes) {
     processTextNode(t);
-    if (replacementCount >= MAX_REPLACEMENTS_PER_PAGE) break;
+    if (!canAddHighlight()) break;
   }
+}
+
+/** Queue a debounced rescan of mutated subtrees (SPA / infinite list). */
+function scheduleRescan(roots: Node[]): void {
+  for (const root of roots) {
+    if (!root || root.nodeType === Node.DOCUMENT_NODE) {
+      if (document.body) pendingRescanRoots.add(document.body);
+      continue;
+    }
+    // Text nodes: walk their parent element
+    if (root.nodeType === Node.TEXT_NODE) {
+      const parent = root.parentNode;
+      if (parent) pendingRescanRoots.add(parent);
+      continue;
+    }
+    pendingRescanRoots.add(root);
+  }
+  if (rescanTimer) return;
+  rescanTimer = setTimeout(() => {
+    rescanTimer = null;
+    const rootsToWalk = [...pendingRescanRoots];
+    pendingRescanRoots.clear();
+    if (!rootsToWalk.length) return;
+    // Prefer scoped walks; if many roots or body itself, one body walk is enough
+    const hasBody = rootsToWalk.some(
+      (r) => r === document.body || r === document.documentElement
+    );
+    if (hasBody || rootsToWalk.length > 12) {
+      if (document.body) walk(document.body);
+      return;
+    }
+    for (const root of rootsToWalk) {
+      if (!root.isConnected) continue;
+      walk(root);
+      if (!canAddHighlight()) break;
+    }
+  }, 80);
+}
+
+function collectMutationRoots(mutations: MutationRecord[]): Node[] {
+  const roots: Node[] = [];
+  for (const m of mutations) {
+    if (m.type === "characterData" && m.target) {
+      roots.push(m.target);
+      continue;
+    }
+    if (m.type === "childList") {
+      for (const node of m.addedNodes) {
+        // Ignore our own highlight wrappers to avoid feedback loops
+        if (
+          node instanceof Element &&
+          (node.classList?.contains("dom-english-word") ||
+            node.id === "dom-english-tooltip-host")
+        ) {
+          continue;
+        }
+        roots.push(node);
+      }
+    }
+  }
+  return roots;
 }
 
 function payloadFromEl(el: HTMLElement): TooltipPayload | null {
@@ -196,7 +269,9 @@ function payloadFromEl(el: HTMLElement): TooltipPayload | null {
   const en = el.dataset.en;
   if (!wordId || !pt || !en) return null;
   const status = (el.dataset.status as WordStatus) || "learning";
-  return { wordId, pt, en, status };
+  const phonetic = el.dataset.phonetic || undefined;
+  const speakLang = el.dataset.langTo || "en";
+  return { wordId, pt, en, status, phonetic, speakLang };
 }
 
 function onActivate(target: EventTarget | null): void {
@@ -210,7 +285,13 @@ function onActivate(target: EventTarget | null): void {
   }
   const payload = payloadFromEl(el);
   if (!payload) return;
-  showTooltip(el, payload);
+  const insideLink = Boolean(el.closest("a[href]"));
+  showTooltip(el, { ...payload, insideLink });
+}
+
+/** Modifier click (or non-primary button) should keep native link navigation. */
+function isLinkPassthroughClick(ev: MouseEvent): boolean {
+  return ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey || ev.button !== 0;
 }
 
 function bindEvents(): void {
@@ -227,9 +308,19 @@ function bindEvents(): void {
       if (t.closest("#dom-english-tooltip-host")) {
         return;
       }
-      if (t.closest(".dom-english-word")) {
+      const wordEl = t.closest<HTMLElement>(".dom-english-word");
+      if (wordEl) {
+        // Ctrl/Cmd(+Shift/Alt) click: let the browser follow the parent link
+        if (isLinkPassthroughClick(ev) && wordEl.closest("a[href]")) {
+          hideTooltip();
+          return;
+        }
+        // Plain click: open tooltip and block navigation when inside a link
+        if (wordEl.closest("a[href]")) {
+          ev.preventDefault();
+        }
         ev.stopPropagation();
-        onActivate(t);
+        onActivate(wordEl);
         return;
       }
       hideTooltip();
@@ -271,20 +362,23 @@ async function init(): Promise<void> {
 
   try {
     const todays = await getTodaysWords();
+    const storage = await loadStorage();
+    const defaultLangTo = storage.activeLangPair.to;
     const words: ActiveWord[] = todays.map((w) => ({
       id: w.id,
       pt: w.pt,
       en: w.en,
       status: w.status,
       ptLower: w.pt.toLowerCase(),
+      phonetic: w.phonetic,
+      langTo: w.langTo ?? defaultLangTo,
     }));
 
     if (words.length === 0) {
-      const data = await loadStorage();
       if (
-        data.activeLangPair.from === "pt" &&
-        data.activeLangPair.to === "en" &&
-        !data.learningTheme.trim()
+        storage.activeLangPair.from === "pt" &&
+        storage.activeLangPair.to === "en" &&
+        !storage.learningTheme.trim()
       ) {
         for (const w of WORD_LIST.slice(0, 5)) {
           words.push({
@@ -293,6 +387,8 @@ async function init(): Promise<void> {
             en: w.en,
             status: w.status,
             ptLower: w.pt.toLowerCase(),
+            phonetic: w.phonetic,
+            langTo: w.langTo ?? "en",
           });
         }
       }
@@ -301,20 +397,42 @@ async function init(): Promise<void> {
     buildMatcher(words);
     if (document.body) walk(document.body);
 
-    let pending = false;
-    const mo = new MutationObserver(() => {
-      if (pending || replacementCount >= MAX_REPLACEMENTS_PER_PAGE) return;
-      pending = true;
-      requestAnimationFrame(() => {
-        pending = false;
-        if (document.body) walk(document.body);
-      });
+    const mo = new MutationObserver((mutations) => {
+      if (!pattern || !canAddHighlight()) return;
+      const roots = collectMutationRoots(mutations);
+      if (!roots.length) return;
+      scheduleRescan(roots);
     });
     mo.observe(document.documentElement, {
       childList: true,
       subtree: true,
       characterData: true,
     });
+
+    // Soft navigations (SPA): URL may change before/after large DOM swaps.
+    // MutationObserver handles the DOM; this nudges a body rescan as backup.
+    const softNavRescan = (): void => {
+      scheduleRescan([document.body].filter(Boolean) as Node[]);
+    };
+    window.addEventListener("popstate", softNavRescan);
+    window.addEventListener("hashchange", softNavRescan);
+    const wrapHistory = (method: "pushState" | "replaceState"): void => {
+      const orig = history[method].bind(history);
+      history[method] = function (
+        this: History,
+        ...args: Parameters<History["pushState"]>
+      ) {
+        const ret = orig(...args);
+        softNavRescan();
+        return ret;
+      };
+    };
+    try {
+      wrapHistory("pushState");
+      wrapHistory("replaceState");
+    } catch {
+      /* some pages freeze history; observer still covers DOM */
+    }
   } catch (err) {
     console.warn("[Dom English] init failed", err);
   }

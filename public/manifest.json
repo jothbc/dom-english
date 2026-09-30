@@ -3,7 +3,7 @@
   "name": "Dom English",
   "version": "2.0.0",
   "description": "Replace words while browsing, track learning with light SRS, and optionally extract vocabulary via local Ollama.",
-  "permissions": ["storage"],
+  "permissions": ["storage", "unlimitedStorage"],
   "host_permissions": [
     "http://127.0.0.1:11434/*",
     "http://localhost:11434/*"
