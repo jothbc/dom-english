@@ -1,12 +1,13 @@
 {
   "name": "dom-english",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Chrome MV3 extension — learn vocabulary in context with light SRS and optional local Ollama",
   "private": true,
   "type": "module",
   "scripts": {
     "build": "node scripts/build.mjs",
-    "watch": "node scripts/build.mjs --watch"
+    "watch": "node scripts/build.mjs --watch",
+    "install-whisper-host": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-whisper-host.ps1"
   },
   "devDependencies": {
     "@types/chrome": "^0.0.287",

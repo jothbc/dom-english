@@ -13,6 +13,7 @@ import {
   collectExistingTerms,
   effectiveTheme,
   ensureStorageDefaults,
+  getLexicon,
   getTodaysWords,
   listWordsForPhoneticRefresh,
   loadStorage,
@@ -23,7 +24,9 @@ import {
   buildTutorSystemPrompt,
   capTutorHistory,
   sanitizeTutorHistory,
+  textMentionsPhrase,
   type TutorChatMessage,
+  type TutorWordHint,
 } from "../shared/tutor.js";
 import { THEME_PACK_WORD_COUNT, type LlmConfig } from "../shared/types.js";
 
@@ -48,7 +51,19 @@ type IncomingMessage =
     }
   | { type: "dom-english-voice-translate"; text?: unknown };
 
-async function tutorSystemFromStorage(): Promise<{
+function mentionedInChat(
+  blob: string,
+  term: string,
+  translation: string
+): boolean {
+  return (
+    textMentionsPhrase(blob, translation) || textMentionsPhrase(blob, term)
+  );
+}
+
+async function tutorSystemFromStorage(
+  history: TutorChatMessage[] = []
+): Promise<{
   system: string;
   llmConfig: LlmConfig;
   langTo: string;
@@ -58,13 +73,52 @@ async function tutorSystemFromStorage(): Promise<{
 }> {
   const data = await loadStorage();
   const today = await getTodaysWords();
+  const lexicon = await getLexicon(data.activeLangPair);
   const theme = effectiveTheme(data.learningTheme);
+  const blob = history.map((message) => message.content).join("\n");
+  const todayIds = new Set(today.map((word) => word.id));
+
+  const toHint = (term: string, translation: string): TutorWordHint => ({
+    term,
+    translation,
+  });
+  const unusedToday: TutorWordHint[] = [];
+  const usedToday: TutorWordHint[] = [];
+  for (const word of today) {
+    const hint = toHint(word.pt, word.en);
+    if (mentionedInChat(blob, word.pt, word.en)) usedToday.push(hint);
+    else unusedToday.push(hint);
+  }
+
+  const nextWords: TutorWordHint[] =
+    unusedToday.length > 0
+      ? []
+      : lexicon
+          .map((word) => ({
+            word,
+            status: data.wordStates[word.id] ?? word.status,
+          }))
+          .filter(
+            (item) =>
+              !todayIds.has(item.word.id) &&
+              item.status !== "learned" &&
+              !mentionedInChat(blob, item.word.pt, item.word.en)
+          )
+          .sort((a, b) => {
+            const rank = (status: string) => (status === "reinforce" ? 0 : 1);
+            return rank(a.status) - rank(b.status);
+          })
+          .slice(0, 12)
+          .map((item) => toHint(item.word.pt, item.word.en));
+
   const system = buildTutorSystemPrompt({
     langFrom: data.activeLangPair.from,
     langTo: data.activeLangPair.to,
     cefr: data.proficiencyLevel,
     theme,
-    todayWords: today.map((w) => ({ term: w.pt, translation: w.en })),
+    todayWords: unusedToday,
+    usedWords: usedToday,
+    nextWords,
   });
   return {
     system,
@@ -178,20 +232,21 @@ chrome.runtime.onMessage.addListener((msg: IncomingMessage, _sender, sendRespons
           sendResponse({ ok: false, error: "Empty utterance" });
           return;
         }
-        const ctx = await tutorSystemFromStorage();
-        const withUser = capTutorHistory([
+        const session = [
           ...sanitizeTutorHistory(msg.history),
-          { role: "user", content: userText.slice(0, 2000) },
-        ]);
+          { role: "user" as const, content: userText.slice(0, 2000) },
+        ];
+        const ctx = await tutorSystemFromStorage(session);
+        const withUser = capTutorHistory(session);
         const reply = await chatTutorTurn({
           config: ctx.llmConfig,
           system: ctx.system,
           messages: withUser,
         });
-        const history = capTutorHistory([
-          ...withUser,
-          { role: "assistant", content: reply },
-        ]);
+        const history = [
+          ...session,
+          { role: "assistant" as const, content: reply },
+        ];
         sendResponse({
           ok: true,
           reply,

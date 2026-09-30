@@ -1,0 +1,5 @@
+{
+  "exe": "E:\\tools\\whisper\\Release\\whisper-server.exe",
+  "model": "E:\\tools\\whisper\\models\\ggml-medium.en.bin",
+  "port": 8178
+}

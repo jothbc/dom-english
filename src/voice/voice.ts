@@ -1,38 +1,18 @@
-import { cancelSpeech, resolveSpeakLang, speakText } from "../shared/speech.js";
-import { effectiveTheme, loadStorage } from "../shared/storage.js";
-import type { TutorChatMessage } from "../shared/tutor.js";
-import { LANG_PAIR_OPTIONS } from "../shared/types.js";
+import { cancelSpeech, speakText } from "../shared/speech.js";
+import {
+  effectiveTheme,
+  getLexicon,
+  loadStorage,
+  setWordStatus,
+} from "../shared/storage.js";
+import {
+  textMentionsPhrase,
+  type TutorChatMessage,
+} from "../shared/tutor.js";
+import { LANG_PAIR_OPTIONS, type WordStatus } from "../shared/types.js";
+import { audioBlobToWav } from "../shared/wav.js";
 
 type Phase = "boot" | "idle" | "listening" | "thinking" | "speaking" | "ended";
-
-interface RecResultList {
-  resultIndex: number;
-  results: ArrayLike<{
-    isFinal: boolean;
-    0?: { transcript?: string };
-  }>;
-}
-
-interface RecErrorEvent {
-  error?: string;
-}
-
-interface Rec {
-  lang: string;
-  continuous: boolean;
-  interimResults: boolean;
-  maxAlternatives: number;
-  start: () => void;
-  stop: () => void;
-  abort: () => void;
-  onresult: ((ev: RecResultList) => void) | null;
-  onerror: ((ev: RecErrorEvent) => void) | null;
-  onend: (() => void) | null;
-}
-
-interface RecCtor {
-  new (): Rec;
-}
 
 interface TutorResponse {
   ok?: boolean;
@@ -61,25 +41,22 @@ const PHASE_LABEL: Record<Phase, string> = {
   ended: "Encerrada",
 };
 
+const WHISPER_HOST = "com.domenglish.whisper";
+const WHISPER_PORT = 8178;
+
 let phase: Phase = "boot";
 let history: TutorChatMessage[] = [];
 let langTo = "en";
-let recognition: Rec | null = null;
 let listenToken = 0;
-let recorder: Recorder | null = null;
+let take: Take | null = null;
 let speakToken = 0;
 let epoch = 0;
 let sttMissing = false;
 let canRetryBoot = false;
 let booting = false;
-
-function recognitionCtor(): RecCtor | null {
-  const w = window as Window & {
-    SpeechRecognition?: RecCtor;
-    webkitSpeechRecognition?: RecCtor;
-  };
-  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
-}
+let whisperPort: chrome.runtime.Port | null = null;
+let whisperReady = false;
+let sessionClosed = false;
 
 function setPhase(next: Phase): void {
   phase = next;
@@ -129,7 +106,7 @@ function setLive(text: string): void {
 function showListenHint(): void {
   liveEl.hidden = false;
   liveEl.classList.add("is-hint");
-  liveEl.textContent = "Pode pausar para pensar. Toque de novo para enviar.";
+  liveEl.textContent = "Gravando aqui. Pode pausar. Toque de novo para enviar.";
 }
 
 function appendTurn(role: "user" | "assistant", text: string): void {
@@ -223,20 +200,15 @@ function clearConversation(): void {
   setLive("");
 }
 
-function sttErrorMessage(code: string): string {
-  if (code === "not-allowed" || code === "service-not-allowed") {
+function micErrorMessage(err: unknown): string {
+  const name = err instanceof DOMException ? err.name : "";
+  if (name === "NotAllowedError" || name === "SecurityError") {
     return "Permissão do microfone negada. Permita o microfone para praticar.";
   }
-  if (code === "audio-capture") {
+  if (name === "NotFoundError" || name === "NotReadableError") {
     return "Não encontrei um microfone. Confira o dispositivo e tente de novo.";
   }
-  if (code === "network") {
-    return "O reconhecimento de voz do Chrome precisa de rede. Tente de novo.";
-  }
-  if (code === "language-not-supported") {
-    return "Este idioma não está disponível no reconhecimento de voz do Chrome.";
-  }
-  return "Não consegui ouvir. Toque no microfone e tente de novo.";
+  return "Não foi possível iniciar o microfone.";
 }
 
 function speakAssistant(text: string): void {
@@ -261,211 +233,234 @@ function speakAssistant(text: string): void {
   }
 }
 
-interface Recorder {
+interface Take {
   token: number;
   /** keep = still recording; send/cancel = the learner decided. */
   intent: "keep" | "send" | "cancel";
-  finals: string;
-  interim: string;
-  error: string | null;
+  chunks: Blob[];
+  recorder: MediaRecorder;
+  stream: MediaStream;
 }
 
-function composedUtterance(rec: Recorder): string {
-  const tail = rec.interim.trim();
-  const head = rec.finals.trim();
-  if (head && tail) return `${head} ${tail}`;
-  return head || tail;
+function whisperLanguage(code: string): string {
+  const short = code.toLowerCase().slice(0, 2);
+  if (short === "pt" || short === "es" || short === "en") return short;
+  return "en";
 }
 
-function appendFinalChunk(rec: Recorder, chunk: string): void {
-  const piece = chunk.trim();
-  if (!piece) return;
-  rec.finals = rec.finals.trim() ? `${rec.finals.trim()} ${piece}` : piece;
-}
-
-function paintRecorder(): void {
-  if (!recorder || recorder.intent !== "keep") return;
-  const text = composedUtterance(recorder);
-  if (!text) showListenHint();
-  else setLive(text);
-}
-
-function dropRecognition(): void {
-  const current = recognition;
-  recognition = null;
-  if (!current) return;
-  try {
-    current.abort();
-  } catch {
-    /* already stopped */
+function whisperPrompt(): string {
+  for (let i = history.length - 1; i >= 0; i--) {
+    if (history[i].role === "assistant") {
+      return history[i].content.replace(/\s+/g, " ").trim().slice(0, 200);
+    }
   }
+  return "";
 }
 
-/** Abort any open recording without sending it. */
-function stopRecognition(): void {
-  listenToken += 1;
-  recorder = null;
-  dropRecognition();
+function stopWhisperHost(): void {
+  try {
+    whisperPort?.disconnect();
+  } catch {
+    /* already closed */
+  }
+  whisperPort = null;
+  whisperReady = false;
 }
 
-function finishSend(): void {
-  const current = recorder;
-  if (!current || current.intent !== "send") return;
-  const text = composedUtterance(current);
-  recorder = null;
-  listenToken += 1;
-  dropRecognition();
+function startWhisperHost(): Promise<void> {
+  stopWhisperHost();
+  return new Promise((resolve, reject) => {
+    let port: chrome.runtime.Port;
+    try {
+      port = chrome.runtime.connectNative(WHISPER_HOST);
+    } catch (err) {
+      reject(err instanceof Error ? err : new Error("Falha ao falar com o Whisper"));
+      return;
+    }
+    whisperPort = port;
+    let settled = false;
+    const finish = (fn: () => void): void => {
+      if (settled) return;
+      settled = true;
+      fn();
+    };
+    port.onMessage.addListener((msg: { ok?: boolean; error?: string }) => {
+      finish(() => {
+        if (msg?.ok) {
+          whisperReady = true;
+          resolve();
+          return;
+        }
+        reject(new Error(msg?.error || "Falha ao iniciar o Whisper"));
+      });
+    });
+    port.onDisconnect.addListener(() => {
+      const reason = chrome.runtime.lastError?.message;
+      if (whisperPort === port) whisperPort = null;
+      whisperReady = false;
+      if (settled && phase !== "boot" && phase !== "ended") {
+        sttMissing = true;
+        setBanner("O Whisper parou. Feche a janela e abra a prática de novo.");
+        return;
+      }
+      finish(() => {
+        reject(
+          new Error(
+            reason ||
+              `O Chrome não encontrou o programa do Whisper. ${hostInstallHint()}`
+          )
+        );
+      });
+    });
+    port.postMessage({ cmd: "start" });
+  });
+}
+
+function hostInstallHint(): string {
+  const id = chrome.runtime.id;
+  return `Para ligar o Whisper a esta janela, rode uma vez no projeto: npm run install-whisper-host -- -ExtensionId ${id}`;
+}
+
+function releaseTake(active: Take): void {
+  active.stream.getTracks().forEach((track) => track.stop());
+  if (take === active) take = null;
+}
+
+async function transcribeTake(active: Take): Promise<void> {
+  const gen = epoch;
   setLive("");
-  if (!text) {
+  setPhase("thinking");
+  phaseLabelEl.textContent = "Transcrevendo…";
+  try {
+    const clip = new Blob(active.chunks, {
+      type: active.recorder.mimeType || "audio/webm",
+    });
+    if (clip.size < 800) {
+      if (gen !== epoch) return;
+      setPhase("idle");
+      setBanner("Não ouvi nada. Toque no microfone e tente de novo.");
+      return;
+    }
+    const wav = await audioBlobToWav(clip);
+    if (gen !== epoch) return;
+    const body = new FormData();
+    body.append("file", wav, "speech.wav");
+    body.append("language", whisperLanguage(langTo));
+    body.append("response_format", "json");
+    body.append("temperature", "0");
+    const prompt = whisperPrompt();
+    if (prompt) body.append("prompt", prompt);
+    const res = await fetch(`http://127.0.0.1:${WHISPER_PORT}/inference`, {
+      method: "POST",
+      body,
+    });
+    if (gen !== epoch) return;
+    if (!res.ok) {
+      const detail = await res.text().catch(() => "");
+      setPhase("idle");
+      setBanner(detail.trim().slice(0, 180) || `Whisper HTTP ${res.status}`);
+      return;
+    }
+    const data = (await res.json()) as { text?: string; error?: string };
+    const text = (data.text ?? "").trim();
+    if (!text) {
+      setPhase("idle");
+      setBanner(data.error || "Não ouvi nada. Toque no microfone e tente de novo.");
+      return;
+    }
+    setBanner("");
+    await submitTurn(text);
+  } catch {
+    if (gen !== epoch) return;
     setPhase("idle");
-    setBanner("Não ouvi nada. Toque no microfone e tente de novo.");
+    setBanner("Não consegui transcrever com o Whisper.");
+  }
+}
+
+function stopActiveTake(intent: "send" | "cancel"): void {
+  const active = take;
+  if (!active) return;
+  active.intent = intent;
+  if (active.recorder.state === "inactive") {
+    releaseTake(active);
+    if (intent === "send") void transcribeTake(active);
     return;
   }
-  setBanner("");
-  void submitTurn(text);
+  active.recorder.stop();
 }
 
-function failRecording(message: string): void {
-  recorder = null;
-  listenToken += 1;
-  dropRecognition();
-  setLive("");
-  setPhase("idle");
-  setBanner(message);
-}
-
-function armRecognition(active: Recorder): void {
-  const Ctor = recognitionCtor();
-  if (!Ctor) {
-    failRecording(
-      "Reconhecimento de voz indisponível neste navegador. Use o Chrome."
-    );
-    return;
+async function startListening(): Promise<void> {
+  if (!whisperReady || sttMissing) return;
+  if (sessionClosed) {
+    sessionClosed = false;
+    history = [];
+    transcriptEl.innerHTML = "";
   }
-  const rec = new Ctor();
-  recognition = rec;
-  rec.lang = resolveSpeakLang(langTo);
-  // Stay open across pauses. The learner sends with a second click.
-  rec.continuous = true;
-  rec.interimResults = true;
-  rec.maxAlternatives = 1;
-
-  rec.onresult = (ev) => {
-    if (!recorder || recorder.token !== active.token) return;
-    let interim = "";
-    for (let i = ev.resultIndex; i < ev.results.length; i++) {
-      const chunk = ev.results[i][0]?.transcript ?? "";
-      if (ev.results[i].isFinal) appendFinalChunk(recorder, chunk);
-      else interim += chunk;
-    }
-    recorder.interim = interim;
-    if (recorder.intent === "keep") paintRecorder();
-  };
-
-  rec.onerror = (ev) => {
-    if (!recorder || recorder.token !== active.token) return;
-    const code = ev.error ?? "";
-    if (!code || code === "aborted" || code === "no-speech") return;
-    recorder.error = code;
-  };
-
-  rec.onend = () => {
-    if (!recorder || recorder.token !== active.token) return;
-    if (recognition === rec) recognition = null;
-    if (recorder.interim.trim()) {
-      appendFinalChunk(recorder, recorder.interim);
-      recorder.interim = "";
-    }
-    if (recorder.intent === "send") {
-      finishSend();
-      return;
-    }
-    if (recorder.intent === "cancel") return;
-    if (recorder.error) {
-      failRecording(sttErrorMessage(recorder.error));
-      return;
-    }
-    // Chrome ends the session on silence. Restart so a thinking pause is kept.
-    paintRecorder();
-    window.setTimeout(() => {
-      if (!recorder || recorder.token !== active.token || recorder.intent !== "keep") {
-        return;
-      }
-      try {
-        armRecognition(recorder);
-      } catch {
-        failRecording("Não foi possível continuar a gravação.");
-      }
-    }, 200);
-  };
-
-  try {
-    rec.start();
-  } catch {
-    window.setTimeout(() => {
-      if (!recorder || recorder.token !== active.token || recorder.intent !== "keep") {
-        return;
-      }
-      try {
-        rec.start();
-      } catch {
-        failRecording("Não foi possível iniciar o microfone.");
-      }
-    }, 200);
-  }
-}
-
-function startListening(): void {
-  const Ctor = recognitionCtor();
-  if (!Ctor || sttMissing) return;
+  const token = ++listenToken;
   speakToken += 1;
   cancelSpeech();
-  stopRecognition();
-  const token = ++listenToken;
-  const active: Recorder = {
-    token,
-    intent: "keep",
-    finals: "",
-    interim: "",
-    error: null,
-  };
-  recorder = active;
+  stopActiveTake("cancel");
   setBanner("");
-  setPhase("listening");
-  showListenHint();
-  window.setTimeout(() => {
-    if (!recorder || recorder.token !== token) return;
-    armRecognition(active);
-  }, 80);
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+      },
+    });
+    if (token !== listenToken) {
+      stream.getTracks().forEach((track) => track.stop());
+      return;
+    }
+    const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+      ? "audio/webm;codecs=opus"
+      : "audio/webm";
+    const recorder = new MediaRecorder(stream, { mimeType });
+    const active: Take = {
+      token,
+      intent: "keep",
+      chunks: [],
+      recorder,
+      stream,
+    };
+    recorder.addEventListener("dataavailable", (ev) => {
+      if (ev.data.size > 0) active.chunks.push(ev.data);
+    });
+    recorder.addEventListener("stop", () => {
+      const intent = active.intent;
+      releaseTake(active);
+      if (intent === "send" && active.token === listenToken) {
+        void transcribeTake(active);
+      }
+    });
+    recorder.addEventListener("error", () => {
+      if (active.token !== listenToken) return;
+      releaseTake(active);
+      setPhase("idle");
+      setBanner("A gravação falhou. Toque no microfone e tente de novo.");
+    });
+    take = active;
+    recorder.start();
+    setPhase("listening");
+    showListenHint();
+  } catch (err) {
+    if (token !== listenToken) return;
+    setPhase("idle");
+    setBanner(micErrorMessage(err));
+  }
 }
 
 function requestSend(): void {
-  if (!recorder || recorder.intent !== "keep") return;
-  recorder.intent = "send";
-  const token = recorder.token;
-  const rec = recognition;
-  if (!rec) {
-    finishSend();
-    return;
-  }
-  try {
-    rec.stop();
-  } catch {
-    finishSend();
-    return;
-  }
-  // stop() sometimes never fires onend while continuous recognition is quiet.
-  window.setTimeout(() => {
-    if (recorder && recorder.intent === "send" && recorder.token === token) {
-      finishSend();
-    }
-  }, 500);
+  if (!take || take.intent !== "keep") return;
+  setPhase("thinking");
+  phaseLabelEl.textContent = "Transcrevendo…";
+  stopActiveTake("send");
 }
 
 function cancelRecording(): void {
-  if (!recorder && phase !== "listening") return;
-  if (recorder) recorder.intent = "cancel";
-  stopRecognition();
+  if (!take && phase !== "listening") return;
+  listenToken += 1;
+  stopActiveTake("cancel");
   setLive("");
   setBanner("");
   setPhase("idle");
@@ -520,14 +515,23 @@ async function boot(): Promise<void> {
       : `${data.activeLangPair.from.toUpperCase()} → ${data.activeLangPair.to.toUpperCase()}`;
     metaEl.textContent = `${pairLabel} · ${data.proficiencyLevel} · ${effectiveTheme(data.learningTheme)}`;
 
-    if (!recognitionCtor()) {
-      sttMissing = true;
+    phaseLabelEl.textContent = "Iniciando o Whisper…";
+    try {
+      await startWhisperHost();
+    } catch (err) {
+      if (gen !== epoch) return;
+      canRetryBoot = true;
+      const message = err instanceof Error ? err.message : "Falha ao iniciar o Whisper";
+      const missingHost = /native messaging host|programa do Whisper/i.test(message);
       setBanner(
-        "Reconhecimento de voz indisponível neste navegador. Use o Chrome."
+        missingHost && !message.includes("ExtensionId")
+          ? `${message} ${hostInstallHint()}`
+          : message
       );
       setPhase("idle");
       return;
     }
+    if (gen !== epoch) return;
 
     const test = (await chrome.runtime.sendMessage({
       type: "dom-english-test-ollama",
@@ -568,16 +572,95 @@ async function boot(): Promise<void> {
   }
 }
 
-function endSession(): void {
+async function showSessionReview(session: TutorChatMessage[]): Promise<void> {
+  const blob = session.map((message) => message.content).join("\n");
+  const [lexicon, data] = await Promise.all([getLexicon(), loadStorage()]);
+  const hits = lexicon.filter(
+    (word) =>
+      textMentionsPhrase(blob, word.en) || textMentionsPhrase(blob, word.pt)
+  );
+
+  const card = document.createElement("li");
+  card.className = "turn review-card";
+  const who = document.createElement("span");
+  who.className = "who";
+  who.textContent = "Palavras desta conversa";
+  const note = document.createElement("p");
+  note.textContent = hits.length
+    ? "Marque as que você quer guardar. O próximo microfone começa uma conversa nova."
+    : "Nenhuma palavra do banco apareceu. O próximo microfone começa uma conversa nova.";
+  card.append(who, note);
+
+  for (const word of hits) {
+    let status: WordStatus = data.wordStates[word.id] ?? word.status;
+    const row = document.createElement("div");
+    row.className = "review-word";
+    const label = document.createElement("span");
+    label.textContent = `${word.pt} → ${word.en}`;
+
+    const actions = document.createElement("div");
+    actions.className = "review-actions";
+    const choices: Array<{ key: WordStatus; label: string }> = [
+      { key: "learned", label: "Learned" },
+      { key: "reinforce", label: "Reinforce" },
+    ];
+    const buttons = new Map<WordStatus, HTMLButtonElement>();
+    const paint = (): void => {
+      for (const [key, button] of buttons) {
+        button.classList.toggle("active", key === status);
+      }
+    };
+    for (const choice of choices) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = choice.label;
+      button.addEventListener("click", () => {
+        const next = choice.key;
+        button.disabled = true;
+        void setWordStatus(word.id, next)
+          .then(() => {
+            status = next;
+            paint();
+          })
+          .catch(() => {
+            setBanner("Erro ao salvar status");
+          })
+          .finally(() => {
+            button.disabled = false;
+          });
+      });
+      buttons.set(choice.key, button);
+      actions.appendChild(button);
+    }
+    paint();
+    row.append(label, actions);
+    card.appendChild(row);
+  }
+
+  transcriptEl.appendChild(card);
+  transcriptEl.scrollTop = transcriptEl.scrollHeight;
+}
+
+async function endSession(): Promise<void> {
+  if (sessionClosed) return;
+  sessionClosed = true;
+  const snapshot = history.slice();
   epoch += 1;
   booting = false;
   canRetryBoot = false;
   speakToken += 1;
   cancelSpeech();
-  stopRecognition();
-  clearConversation();
-  setBanner("Sessão encerrada. Toque no microfone para falar de novo.");
+  listenToken += 1;
+  stopActiveTake("cancel");
+  history = [];
+  setLive("");
+  setBanner("");
   setPhase("ended");
+  try {
+    await showSessionReview(snapshot);
+  } catch {
+    setBanner("Sessão encerrada. Não deu para listar as palavras.");
+  }
 }
 
 micBtn.addEventListener("click", () => {
@@ -587,14 +670,14 @@ micBtn.addEventListener("click", () => {
     return;
   }
   if (phase === "speaking") {
-    startListening();
+    void startListening();
     return;
   }
   if (phase === "listening") {
     requestSend();
     return;
   }
-  startListening();
+  void startListening();
 });
 
 cancelRecBtn.addEventListener("click", () => {
@@ -602,7 +685,13 @@ cancelRecBtn.addEventListener("click", () => {
 });
 
 endBtn.addEventListener("click", () => {
-  endSession();
+  void endSession();
+});
+
+window.addEventListener("pagehide", () => {
+  listenToken += 1;
+  stopActiveTake("cancel");
+  stopWhisperHost();
 });
 
 void boot();

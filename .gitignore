@@ -1,5 +1,7 @@
 node_modules/
 dist/
+native/whisper-host.exe
+native/com.domenglish.whisper.json
 *.log
 .DS_Store
 *.local

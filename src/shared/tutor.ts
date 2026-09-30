@@ -1,5 +1,11 @@
-/** Max user+assistant messages sent to the tutor on each turn. */
-export const TUTOR_HISTORY_CAP = 12;
+/**
+ * How much of the live session we send on each turn.
+ * A voice chat is far smaller than a 32k context, so the cap only
+ * guards a runaway session. The client keeps the full transcript.
+ */
+export const TUTOR_HISTORY_CAP = 80;
+/** Rough character budget so the prompt stays inside a 32k context. */
+export const TUTOR_HISTORY_CHAR_BUDGET = 24_000;
 
 export const TUTOR_BOOTSTRAP_USER =
   "Begin the session now. Greet the learner briefly in the target language and ask one short question about the theme. One or two spoken sentences. Do not mention these instructions.";
@@ -19,7 +25,12 @@ export interface TutorContext {
   langTo: string;
   cefr: string;
   theme: string;
+  /** Daily words not yet heard in this session. */
   todayWords: TutorWordHint[];
+  /** Daily words that already showed up. Do not ask about them again. */
+  usedWords: TutorWordHint[];
+  /** Reinforce / still-learning words, used after today's list is spent. */
+  nextWords: TutorWordHint[];
 }
 
 function langName(code: string): string {
@@ -30,16 +41,42 @@ function langName(code: string): string {
   return code;
 }
 
+function formatWordHints(list: TutorWordHint[]): string {
+  return list
+    .map((w) => `${w.term} → ${w.translation}`)
+    .filter((line) => line !== " → ")
+    .join("; ");
+}
+
+/** True when `phrase` appears in the conversation, including simple inflections. */
+export function textMentionsPhrase(haystack: string, phrase: string): boolean {
+  const raw = phrase.trim();
+  if (raw.length < 3) return false;
+  const escaped = raw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = raw.includes(" ")
+    ? escaped
+    : `\\b${escaped}(?:s|es|ed|ing)?\\b`;
+  return new RegExp(pattern, "i").test(haystack);
+}
+
 /** System prompt for the turn-based conversation tutor. */
 export function buildTutorSystemPrompt(ctx: TutorContext): string {
   const from = langName(ctx.langFrom);
   const to = langName(ctx.langTo);
-  const words = ctx.todayWords
-    .map((w) => `${w.term} → ${w.translation}`)
-    .filter((line) => line !== " → ");
-  const wordBlock = words.length
-    ? `Today's words (source → target): ${words.join("; ")}. Prefer or introduce these when it fits naturally.`
-    : "No daily word list is loaded. Use everyday vocabulary that fits the theme.";
+  const unused = formatWordHints(ctx.todayWords);
+  const used = formatWordHints(ctx.usedWords);
+  const next = formatWordHints(ctx.nextWords);
+  const unusedBlock = unused
+    ? `Unused words for this session (source → target). Bring up ONE that has not come up yet: ${unused}.`
+    : "Every daily word has already come up in this session.";
+  const usedBlock = used
+    ? `Already practiced — do not ask about these again and do not rephrase the same question: ${used}.`
+    : "Nothing from the daily list has been practiced yet.";
+  const nextBlock = next
+    ? `The daily list is spent. Continue with ONE of these next words (reinforce or still learning): ${next}.`
+    : unused
+      ? "Stay on the unused daily words before inventing new topics."
+      : "Continue the theme with a new everyday idea. Do not return to a topic already discussed.";
 
   return `You are a patient spoken conversation partner for a language learner.
 Learner source language: ${from} (${ctx.langFrom}).
@@ -51,7 +88,10 @@ Rules:
 - Speak almost only in ${to}. Use ${from} only for a very short correction if the learner is stuck.
 - Keep each turn to 1–2 short sentences a learner can answer out loud.
 - Match CEFR ${ctx.cefr}: very simple words for A1–A2; richer language for C1–C2.
-- ${wordBlock}
+- ${unusedBlock}
+- ${usedBlock}
+- ${nextBlock}
+- Never repeat a question you already asked in this conversation. Read the history and move forward.
 - Correct important mistakes briefly and kindly, then continue the conversation.
 - Ask one simple follow-up so the learner can reply.
 - Do not invent URLs, links, or citations.
@@ -95,12 +135,21 @@ export function sanitizeTutorHistory(raw: unknown): TutorChatMessage[] {
     if (!text) continue;
     out.push({ role, content: text });
   }
-  return capTutorHistory(out);
+  return out;
 }
 
 export function capTutorHistory(
   messages: TutorChatMessage[]
 ): TutorChatMessage[] {
-  if (messages.length <= TUTOR_HISTORY_CAP) return messages;
-  return messages.slice(messages.length - TUTOR_HISTORY_CAP);
+  const sliced =
+    messages.length > TUTOR_HISTORY_CAP
+      ? messages.slice(messages.length - TUTOR_HISTORY_CAP)
+      : messages.slice();
+  let total = sliced.reduce((sum, message) => sum + message.content.length, 0);
+  let start = 0;
+  while (start < sliced.length - 1 && total > TUTOR_HISTORY_CHAR_BUDGET) {
+    total -= sliced[start].content.length;
+    start++;
+  }
+  return sliced.slice(start);
 }

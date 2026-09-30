@@ -6,7 +6,7 @@ Dados ficam **somente no navegador** (`chrome.storage.local`). Você define um *
 
 No tooltip do destaque: botão de **som** (TTS da palavra alvo) e **fonética informal** gerada pelo LLM — como um brasileiro escreveria o som do inglês (ex. `gate` → `gueit`, `uncle` → `âncou`), sem IPA e sem repetir a palavra em português.
 
-**Praticar por voz** abre uma janela da extensão (o popup do Chrome fecha ao perder o foco). A conversa é em turnos no idioma alvo: você fala, o Ollama responde em uma ou duas frases, e o navegador lê a resposta. O tutor usa o par de idiomas, o nível CEFR, o tema e as palavras do dia. **Encerrar** apaga o histórico — ele não é salvo.
+**Praticar por voz** abre uma janela da extensão (o popup do Chrome fecha ao perder o foco). Ao abrir, a extensão sobe o Whisper na CPU e o derruba quando a janela fecha. A conversa é em turnos no idioma alvo: você grava, o Whisper transcreve, o Ollama responde em uma ou duas frases, e o navegador lê a resposta. O tutor usa o par de idiomas, o nível CEFR, o tema e as palavras do dia. **Encerrar** lista as palavras da conversa para marcar como Learned ou Reinforce. O histórico não é salvo; o próximo microfone começa outra conversa.
 
 ## O que é
 
@@ -53,7 +53,13 @@ ollama pull qwen3:8b
 4. Navegue em sites no idioma de origem — as palavras do dia serão destacadas.
 5. No destaque: ouça a pronúncia (ícone de som) e veja a fonética informal; a tradução **não** aparece de imediato. Só se clicar em **Mostrar tradução** (sinal de que ainda precisa reforço).
 6. Se a palavra apareceu na página e você **não** pediu a tradução, no dia seguinte ela tende a ir para **learned** e some da cota diária.
-7. **Praticar por voz** abre a janela de conversa. Toque no microfone para gravar no idioma alvo e toque de novo para enviar — uma pausa para pensar não envia a frase. **Cancelar** descarta a gravação. Em cada fala do tutor, **Mostrar tradução** traz o texto na sua língua. Enquanto o tutor estiver falando, um toque no microfone interrompe o áudio e começa a gravar. Se o Ollama estiver offline, a janela avisa no mesmo tom do popup; toque no microfone para tentar de novo.
+7. Uma vez, registre o programa que sobe o Whisper (o id aparece em `chrome://extensions`):
+
+```bash
+npm run install-whisper-host -- -ExtensionId SEU_ID
+```
+
+8. **Praticar por voz** abre a janela e carrega o modelo medium na CPU. Toque no microfone para gravar e toque de novo para enviar — uma pausa para pensar não envia a frase. **Cancelar** descarta a gravação. Em cada fala do tutor, **Mostrar tradução** traz o texto na sua língua. Enquanto o tutor estiver falando, um toque no microfone interrompe o áudio e começa a gravar. Fechar a janela encerra o Whisper. Se o Ollama estiver offline, a janela avisa no mesmo tom do popup.
 
 Sem LLM, a extensão usa a lista builtin PT→EN (TTS disponível; fonética só após gerar com LLM). A prática por voz precisa do Ollama alcançável.
 
@@ -62,7 +68,7 @@ Sem LLM, a extensão usa a lista builtin PT→EN (TTS disponível; fonética só
 - Tema, palavras, SRS e config ficam em `chrome.storage.local` (com `unlimitedStorage`).
 - Com LLM ativo, só o tema, CEFR, par de idiomas e lista de exclusão vão para o Ollama na sua máquina — não há extração de texto de páginas aleatórias.
 - A síntese de voz (`speechSynthesis`, tooltip e tutor) roda no navegador, sem enviar o texto falado a um servidor nosso.
-- O reconhecimento de voz da prática (Web Speech API do Chrome) normalmente envia o áudio aos servidores do Google. O modelo e o armazenamento continuam locais.
+- A prática por voz grava o áudio no navegador e transcreve com Whisper local (`127.0.0.1:8178`), só enquanto a janela está aberta. O áudio não vai para o Google. O modelo de conversa continua no Ollama, de preferência na GPU.
 - Permissão de host apenas para `127.0.0.1:11434` / `localhost:11434`.
 - Sync na nuvem não está implementado.
 
