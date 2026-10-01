@@ -238,7 +238,10 @@ Say the English word, then spell that sound. Never spell the Portuguese meaning.
 Spelling rules:
 - One chunk per English word, same order, separated by spaces. Hyphens only inside a word.
 - Keep every word, including short ones: "to" is "tu", "of" is "óv", "it" is "ít".
-- Mark stress with â ê í ó ú. English "j" is "j" or "dj". "sh" is "x" or "ch". "th" is "d", "t", or "f".
+- Walk the English word syllable by syllable, left to right. Do not move a consonant into the next syllable.
+- The loud syllable is the only one with a strong vowel. A weak middle vowel (the uh sound) is "â" or "ã", never ô, é, or ó.
+- English short "i" (dis, bit, sit) is "i", never "é".
+- Mark that loud syllable with â ê í ó ú. English "j" is "j" or "dj". "sh" is "x" or "ch". "th" is "d", "t", or "f".
 - Ending -age (leverage, manage, page) sounds like "idj", never "agem", "eij", or "kaar".
 - Every consonant you write must be audible in the English word.
 
@@ -252,7 +255,9 @@ Examples (English → Brazilian spelling):
 - folder → fóuder
 - give up → guiv âp
 - to leverage → tu lé-vê-ridj
+- disconnect → discãnékt (loud syllable is the last one: dis + câ + nékt)
 WRONG for "to leverage": "álá-van-kaar", "alavancár" (that is Portuguese alavancar; leverage has no n and no k).
+WRONG for "disconnect": "déskôntêkt" (that uses é instead of i, stresses the weak middle vowel, and glues the n onto the wrong syllable).
 NEVER put the Portuguese term, a synonym, or a lightly accented copy of either word in "phonetic".`;
 }
 
