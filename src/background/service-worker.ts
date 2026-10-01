@@ -30,7 +30,11 @@ import {
   type TutorChatMessage,
   type TutorWordHint,
 } from "../shared/tutor.js";
-import { THEME_PACK_WORD_COUNT, type LlmConfig } from "../shared/types.js";
+import {
+  THEME_PACK_WORD_COUNT,
+  VOCAB_SHAPE_CHUNKS,
+  type LlmConfig,
+} from "../shared/types.js";
 
 chrome.runtime.onInstalled.addListener(() => {
   void ensureStorageDefaults();
@@ -81,14 +85,19 @@ async function tutorSystemFromStorage(
   const blob = history.map((message) => message.content).join("\n");
   const todayIds = new Set(today.map((word) => word.id));
 
-  const toHint = (term: string, translation: string): TutorWordHint => ({
-    term,
-    translation,
+  const toHint = (word: {
+    pt: string;
+    en: string;
+    example?: string;
+  }): TutorWordHint => ({
+    term: word.pt,
+    translation: word.en,
+    ...(word.example ? { example: word.example } : {}),
   });
   const unusedToday: TutorWordHint[] = [];
   const usedToday: TutorWordHint[] = [];
   for (const word of today) {
-    const hint = toHint(word.pt, word.en);
+    const hint = toHint(word);
     if (mentionedInChat(blob, word.pt, word.en)) usedToday.push(hint);
     else unusedToday.push(hint);
   }
@@ -113,7 +122,7 @@ async function tutorSystemFromStorage(
           });
   const nextWords: TutorWordHint[] = queued
     .slice(0, TUTOR_NEXT_WORD_WINDOW)
-    .map((item) => toHint(item.word.pt, item.word.en));
+    .map((item) => toHint(item.word));
   const nextWordsRemaining = Math.max(
     0,
     queued.length - nextWords.length
@@ -166,7 +175,10 @@ chrome.runtime.onMessage.addListener((msg: IncomingMessage, _sender, sendRespons
       try {
         const data = await loadStorage();
         const theme = effectiveTheme(data.learningTheme);
-        const excludeTerms = collectExistingTerms(data);
+        const legacyPool = (data.vocabShape ?? 1) < VOCAB_SHAPE_CHUNKS;
+        const excludeTerms = collectExistingTerms(data, undefined, {
+          includeCustom: !legacyPool,
+        });
 
         const pack = await generateThemePack({
           config: data.llmConfig,
@@ -190,6 +202,7 @@ chrome.runtime.onMessage.addListener((msg: IncomingMessage, _sender, sendRespons
           skipped: merged.skipped,
           total: merged.totalForLang,
           generated: pack.pairs.length,
+          replacedLegacy: merged.replacedLegacy,
         });
       } catch (err) {
         sendResponse({

@@ -118,7 +118,7 @@ function parsePhonetic(
 ): string | undefined {
   if (typeof raw !== "string") return undefined;
   let p = raw.trim().replace(/^[/[\(]+|[/\]\)]+$/g, "").trim();
-  if (!p || p.length > 48) return undefined;
+  if (!p || p.length > 96) return undefined;
   if (looksLikeIpa(p)) return undefined;
   if (/[.!?。]/.test(p)) return undefined;
   const foldedPh = foldLetters(p);
@@ -129,6 +129,17 @@ function parsePhonetic(
   // Same letters as the source term → Portuguese word, not English sound
   if (term && foldedPh === foldLetters(term)) return undefined;
   return p;
+}
+
+/** Keep a short target-language sentence that actually contains the chunk. */
+function parseExample(raw: unknown, translation: string): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const text = raw.trim().replace(/^["']+|["']+$/g, "").trim();
+  const chunk = translation.trim().toLowerCase();
+  if (!text || !chunk || text.length < 8 || text.length > 180) return undefined;
+  if (text.toLowerCase() === chunk) return undefined;
+  if (!text.toLowerCase().includes(chunk)) return undefined;
+  return text;
 }
 
 function parsePairs(list: unknown, limit = MAX_THEME_WORDS): SuggestedPair[] {
@@ -142,18 +153,23 @@ function parsePairs(list: unknown, limit = MAX_THEME_WORDS): SuggestedPair[] {
       o.translation ?? o.en ?? o.target ?? ""
     ).trim();
     if (!term || !translation) continue;
-    if (term.split(/\s+/).length > 3) continue;
-    if (translation.split(/\s+/).length > 4) continue;
+    if (term.split(/\s+/).length > 5) continue;
+    if (translation.split(/\s+/).length > 6) continue;
     if (/[.!?。]/.test(term) || /[.!?。]/.test(translation)) continue;
     const phonetic = parsePhonetic(
       o.phonetic ?? o.pronunciation ?? o.respelling,
       translation,
       term
     );
+    const example = parseExample(
+      o.example ?? o.sentence ?? o.context,
+      translation
+    );
     out.push({
       term,
       translation,
       ...(phonetic ? { phonetic } : {}),
+      ...(example ? { example } : {}),
     });
     if (out.length >= limit) break;
   }
@@ -164,7 +180,6 @@ function learnerLangName(code: string): string {
   const c = code.toLowerCase();
   if (c === "pt") return "Portuguese (Brazilian)";
   if (c === "en") return "English";
-  if (c === "es") return "Spanish";
   return code;
 }
 
@@ -172,11 +187,8 @@ function targetLangName(code: string): string {
   return learnerLangName(code);
 }
 
-function phoneticPromptExamples(langFrom: string, langTo: string): string {
-  const from = langFrom.toLowerCase();
-  const to = langTo.toLowerCase();
-  if (from === "pt" && to === "en") {
-    return `Examples (English TARGET sound → how a Brazilian would write that sound):
+function phoneticPromptExamples(): string {
+  return `Examples (English TARGET sound → how a Brazilian would write that sound):
   - gate (PT term "portão") → gueit (NOT "portão" / NOT "pörtão" — that is Portuguese)
   - uncle → âncou (NOT "uncle" / NOT "tio")
   - volume → vólium (NOT "volumë" / NOT "volume")
@@ -185,19 +197,6 @@ function phoneticPromptExamples(langFrom: string, langTo: string): string {
   - manager → mênijer
   - folder → fóuder
 NEVER put the Portuguese term (or a lightly accented copy of it) in "phonetic".`;
-  }
-  if (from === "en" && to === "pt") {
-    return `Examples (Portuguese sound → English respelling):
-  - obrigado → oh-bree-GAH-doo
-  - coração → koh-rah-SOWN`;
-  }
-  if (from === "es" && to === "en") {
-    return `Examples (English sound → Spanish respelling):
-  - uncle → áncol
-  - volume → vólium
-  - people → píipol`;
-  }
-  return `Spell how the "${to}" word sounds using ordinary "${from}" letters so the learner can approximate the foreign pronunciation.`;
 }
 
 interface ChatTurn {
@@ -420,29 +419,31 @@ export async function generateThemePackBatch(opts: {
 
   const learner = learnerLangName(opts.langFrom);
   const target = targetLangName(opts.langTo);
-  const phoneticExamples = phoneticPromptExamples(opts.langFrom, opts.langTo);
+  const phoneticExamples = phoneticPromptExamples();
   const system = `You help language learners practice vocabulary by theme and CEFR level.
 Output JSON only with this exact shape:
-{"pairs":[{"term":"tio","translation":"uncle","phonetic":"âncou"}]}
+{"pairs":[{"term":"desistir","translation":"give up","phonetic":"guiv âp","example":"I will not give up today."}]}
 
 Rules:
 - Theme focus: only vocabulary that fits the user's theme
 - CEFR level: ${level} for the TARGET language ("${opts.langTo}") translations and overall difficulty
-  - A1/A2: very common everyday words, short concrete terms
-  - B1/B2: general intermediate vocabulary; light domain terms OK
-  - C1/C2: advanced / nuanced / specialized terms within the theme
-- Prefer words at ${level}; allow a little stretch toward the next level, never jump two levels
-- term = word/short phrase (1-3 words) in language "${opts.langFrom}" that learners will encounter on pages
-- translation = equivalent in language "${opts.langTo}" appropriate for CEFR ${level}
-- phonetic = how the TRANSLATION (${target} word) sounds, respelt with ordinary ${learner} letters so the learner can say that foreign word aloud
-  - Think: "termo PT é portão, translation EN é gate → phonetic is gueit" (how a Brazilian approximates the ENGLISH sound)
+  - A1/A2: very common everyday words and short chunks
+  - B1/B2: general intermediate vocabulary; light domain terms and collocations OK
+  - C1/C2: advanced / nuanced chunks within the theme
+- Prefer items at ${level}; allow a little stretch toward the next level, never jump two levels
+- Mix the batch: about half single concrete words (car, bus), about half chunks of 2–4 words that need company (phrasal verbs, collocations, fixed frames)
+- term = the source-language word or chunk (1–5 words) in "${opts.langFrom}" that can appear on a web page. No full sentence. No period, question mark, or exclamation mark.
+- translation = the equivalent word or chunk (1–6 words) in "${opts.langTo}". No full sentence and no . ! ?
+- example = ONE short spoken sentence in ${target} that contains the translation chunk exactly as written. Not a definition. Under 15 words. This sentence is not the page match.
+- phonetic = how the TRANSLATION chunk sounds, respelt with ordinary ${learner} letters. Phonetic covers the chunk only, never the example sentence.
+  - Think: "termo PT é portão, translation EN é gate → phonetic is gueit"
   - phonetic is NEVER the ${learner} term, NEVER a styled copy of "term" (portão→pörtão is WRONG)
   - NEVER IPA, never slash notation (/…/)
   - NEVER copy the translation with only accent marks (volume→volumë is WRONG)
   - NEVER use the ${learner} pronunciation of a cognate; encode the ${target} sound
-  - Keep phonetic short (about 1–4 syllables of informal spelling)
+  - Keep phonetic to the chunk (a few informal syllables)
 ${phoneticExamples}
-- Return exactly ${wordCount} useful NEW pairs (no sentences, no proper names as terms)
+- Return exactly ${wordCount} useful NEW pairs (no proper names as terms)
 - Do not repeat any term from the exclusion list
 - Prefer variety; avoid near-duplicates of excluded terms
 - No markdown, no explanations outside JSON
@@ -451,8 +452,9 @@ ${phoneticExamples}
   const user = `Learning theme: "${theme}"
 CEFR level: ${level}
 Language pair: ${opts.langFrom} → ${opts.langTo} (learner speaks ${opts.langFrom}; learning ${opts.langTo})
-For each pair, phonetic = EN sound of "translation" in ${opts.langFrom} letters (gate→gueit, volume→vólium). Never reuse "term" as phonetic (portão/pörtão is wrong for gate).
-Batch ${opts.batchIndex + 1}: generate ${wordCount} fresh vocabulary pairs with correct informal phonetics.${excludeBlock}`;
+Each item is a word or a short chunk, plus one ${target} example sentence that contains "translation" exactly.
+Phonetic = sound of "translation" only, in ${opts.langFrom} letters (gate→gueit, give up→guiv âp). Never reuse "term" as phonetic.
+Batch ${opts.batchIndex + 1}: generate ${wordCount} fresh items.${excludeBlock}`;
 
   const parsed = await chatJson({
     config: opts.config,
@@ -552,7 +554,7 @@ export async function generatePhoneticsForPairs(opts: {
 
   const learner = learnerLangName(opts.langFrom);
   const target = targetLangName(opts.langTo);
-  const phoneticExamples = phoneticPromptExamples(opts.langFrom, opts.langTo);
+  const phoneticExamples = phoneticPromptExamples();
   const out: Array<{ term: string; translation: string; phonetic: string }> =
     [];
 

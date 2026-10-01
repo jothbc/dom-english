@@ -24,6 +24,8 @@ export interface TutorChatMessage {
 export interface TutorWordHint {
   term: string;
   translation: string;
+  /** Target-language sentence that uses the chunk. */
+  example?: string;
 }
 
 export interface TutorContext {
@@ -45,13 +47,16 @@ function langName(code: string): string {
   const c = code.toLowerCase();
   if (c === "pt") return "Brazilian Portuguese";
   if (c === "en") return "English";
-  if (c === "es") return "Spanish";
   return code;
 }
 
 function formatWordHints(list: TutorWordHint[]): string {
   return list
-    .map((w) => `${w.term} → ${w.translation}`)
+    .map((w) => {
+      const base = `${w.term} → ${w.translation}`;
+      if (!w.example) return base;
+      return `${base} — e.g. "${w.example}"`;
+    })
     .filter((line) => line !== " → ")
     .join("; ");
 }
@@ -99,6 +104,7 @@ Rules:
 - ${unusedBlock}
 - ${usedBlock}
 - ${nextBlock}
+- When a hint includes an example, ask about that chunk in a similar situation. Keep the chunk itself; do not swap it for a synonym.
 - Never repeat a question you already asked in this conversation. Read the history and move forward.
 - Correct important mistakes briefly and kindly, then continue the conversation.
 - Ask one simple follow-up so the learner can reply.

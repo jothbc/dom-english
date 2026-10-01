@@ -9,7 +9,7 @@ import {
   textMentionsPhrase,
   type TutorChatMessage,
 } from "../shared/tutor.js";
-import { LANG_PAIR_OPTIONS, type WordStatus } from "../shared/types.js";
+import { type WordStatus } from "../shared/types.js";
 import { audioBlobToWav } from "../shared/wav.js";
 
 type Phase = "boot" | "idle" | "listening" | "thinking" | "speaking" | "ended";
@@ -242,12 +242,6 @@ interface Take {
   stream: MediaStream;
 }
 
-function whisperLanguage(code: string): string {
-  const short = code.toLowerCase().slice(0, 2);
-  if (short === "pt" || short === "es" || short === "en") return short;
-  return "en";
-}
-
 function whisperPrompt(): string {
   for (let i = history.length - 1; i >= 0; i--) {
     if (history[i].role === "assistant") {
@@ -345,7 +339,7 @@ async function transcribeTake(active: Take): Promise<void> {
     if (gen !== epoch) return;
     const body = new FormData();
     body.append("file", wav, "speech.wav");
-    body.append("language", whisperLanguage(langTo));
+    body.append("language", "en");
     body.append("response_format", "json");
     body.append("temperature", "0");
     const prompt = whisperPrompt();
@@ -505,15 +499,8 @@ async function boot(): Promise<void> {
   try {
     const data = await loadStorage();
     if (gen !== epoch) return;
-    langTo = data.activeLangPair.to;
-    const pair = LANG_PAIR_OPTIONS.find(
-      (o) =>
-        o.from === data.activeLangPair.from && o.to === data.activeLangPair.to
-    );
-    const pairLabel = pair
-      ? pair.label
-      : `${data.activeLangPair.from.toUpperCase()} → ${data.activeLangPair.to.toUpperCase()}`;
-    metaEl.textContent = `${pairLabel} · ${data.proficiencyLevel} · ${effectiveTheme(data.learningTheme)}`;
+    langTo = "en";
+    metaEl.textContent = `PT → EN · ${data.proficiencyLevel} · ${effectiveTheme(data.learningTheme)}`;
 
     phaseLabelEl.textContent = "Iniciando o Whisper…";
     try {

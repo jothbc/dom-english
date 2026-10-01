@@ -12,6 +12,8 @@ export interface TooltipPayload {
   status: WordStatus;
   /** Informal phonetic of the target word (`en`) for the learner. */
   phonetic?: string;
+  /** Short target-language sentence that uses `en`. */
+  example?: string;
   /** BCP-47-ish code for speechSynthesis (langTo). */
   speakLang?: string;
   /** Highlight sits inside an <a href> — show Ctrl/Cmd+click hint. */
@@ -28,7 +30,7 @@ const STYLES = `
   position: fixed;
   z-index: 2147483646;
   min-width: 200px;
-  max-width: 280px;
+  max-width: 320px;
   padding: 12px 14px;
   border-radius: 10px;
   background: #1e293b;
@@ -80,6 +82,12 @@ button.speak svg {
   letter-spacing: 0.02em;
 }
 .phonetic:empty { display: none; }
+.example {
+  margin: 0 0 10px;
+  color: #e2e8f0;
+  font-size: 13px;
+}
+.example:empty { display: none; }
 .translation {
   color: #94a3b8;
   margin-bottom: 10px;
@@ -235,6 +243,11 @@ export function showTooltip(
 
   pronounce.append(speakBtn, phoneticEl);
 
+  const exampleEl = document.createElement("div");
+  exampleEl.className = "example";
+  if (payload.example) exampleEl.textContent = payload.example;
+  else exampleEl.hidden = true;
+
   const prompt = document.createElement("div");
   prompt.className = "prompt";
   prompt.textContent = "Conseguiu entender pelo contexto?";
@@ -349,6 +362,7 @@ export function showTooltip(
   panel.append(
     word,
     pronounce,
+    exampleEl,
     prompt,
     revealBtn,
     translation,
