@@ -1,4 +1,3 @@
-import { WORD_LIST } from "../data/words.js";
 import {
   getTodaysWords,
   loadStorage,
@@ -377,27 +376,6 @@ async function init(): Promise<void> {
       example: w.example,
       langTo: w.langTo ?? defaultLangTo,
     }));
-
-    if (words.length === 0) {
-      if (
-        storage.activeLangPair.from === "pt" &&
-        storage.activeLangPair.to === "en" &&
-        !storage.learningTheme.trim()
-      ) {
-        for (const w of WORD_LIST.slice(0, 5)) {
-          words.push({
-            id: w.id,
-            pt: w.pt,
-            en: w.en,
-            status: w.status,
-            ptLower: w.pt.toLowerCase(),
-            phonetic: w.phonetic,
-            example: w.example,
-            langTo: w.langTo ?? "en",
-          });
-        }
-      }
-    }
 
     buildMatcher(words);
     if (document.body) walk(document.body);

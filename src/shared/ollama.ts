@@ -11,14 +11,15 @@ import type {
 } from "./types.js";
 import {
   MAX_THEME_WORDS,
-  THEME_PACK_BATCH_SIZE,
-  THEME_PACK_MAX_BATCHES,
   THEME_PACK_WORD_COUNT,
 } from "./types.js";
+import { acceptLearnerPhonetic } from "./phonetic.js";
 
 const DEFAULT_TIMEOUT_MS = 90_000;
-/** How many known terms to mention in each prompt (client filter is authoritative). */
-const EXCLUDE_PROMPT_CAP = 120;
+/** One 100-pair JSON response on a local 8B model. */
+const THEME_GENERATION_TIMEOUT_MS = 6 * 60_000;
+/** Caps the reply. Context length stays the Modelfile value. */
+const THEME_GENERATION_NUM_PREDICT = 8192;
 
 export class OllamaError extends Error {
   constructor(message: string) {
@@ -91,44 +92,16 @@ function parseJsonObject(raw: string): Record<string, unknown> {
   throw new OllamaError("Model returned invalid JSON");
 }
 
-/** Reject IPA / exotic phonetic alphabets; keep informal respelling. */
-function looksLikeIpa(s: string): boolean {
-  return /[əɪæɒʊθðʃʒŋɡˈˌːɨʉøœɐɤɯɸβχɣʎɻɾ̩̥̆]/u.test(s);
-}
-
-/** Strip accents/case for comparing cognate lookalikes. */
-function foldLetters(s: string): string {
-  return s
-    .toLowerCase()
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/[^a-z0-9\s]/g, "")
-    .trim();
-}
-
 /**
  * Informal phonetic of the TARGET word for the learner's orthography.
- * Rejects IPA, accent-only copies of the target (volume→volumë), and
- * "phonetics" that are really the source term (gate/portão → pörtão).
+ * Rejects IPA, copies of either word, and spellings of a Portuguese meaning.
  */
 function parsePhonetic(
   raw: unknown,
   translation: string,
   term?: string
 ): string | undefined {
-  if (typeof raw !== "string") return undefined;
-  let p = raw.trim().replace(/^[/[\(]+|[/\]\)]+$/g, "").trim();
-  if (!p || p.length > 96) return undefined;
-  if (looksLikeIpa(p)) return undefined;
-  if (/[.!?。]/.test(p)) return undefined;
-  const foldedPh = foldLetters(p);
-  const foldedTr = foldLetters(translation);
-  if (!foldedPh) return undefined;
-  // Same letters as the target word → not a useful learner respelling
-  if (foldedPh === foldedTr) return undefined;
-  // Same letters as the source term → Portuguese word, not English sound
-  if (term && foldedPh === foldLetters(term)) return undefined;
-  return p;
+  return acceptLearnerPhonetic(raw, translation, term);
 }
 
 /** Keep a short target-language sentence that actually contains the chunk. */
@@ -188,15 +161,28 @@ function targetLangName(code: string): string {
 }
 
 function phoneticPromptExamples(): string {
-  return `Examples (English TARGET sound → how a Brazilian would write that sound):
-  - gate (PT term "portão") → gueit (NOT "portão" / NOT "pörtão" — that is Portuguese)
-  - uncle → âncou (NOT "uncle" / NOT "tio")
-  - volume → vólium (NOT "volumë" / NOT "volume")
-  - chocolate → chóclêt (NOT Portuguese "chocolate")
-  - people → píipou
-  - manager → mênijer
-  - folder → fóuder
-NEVER put the Portuguese term (or a lightly accented copy of it) in "phonetic".`;
+  return `Phonetic = how the ENGLISH translation sounds, written with ordinary Brazilian letters.
+Say the English word, then spell that sound. Never spell the Portuguese meaning.
+
+Spelling rules:
+- One chunk per English word, same order, separated by spaces. Hyphens only inside a word.
+- Keep every word, including short ones: "to" is "tu", "of" is "óv", "it" is "ít".
+- Mark stress with â ê í ó ú. English "j" is "j" or "dj". "sh" is "x" or "ch". "th" is "d", "t", or "f".
+- Ending -age (leverage, manage, page) sounds like "idj", never "agem", "eij", or "kaar".
+- Every consonant you write must be audible in the English word.
+
+Examples (English → Brazilian spelling):
+- gate (PT term "portão") → gueit (NOT "portão" / NOT "pörtão")
+- uncle → âncou
+- volume → vólium (NOT "volumë")
+- chocolate → chóclêt
+- people → píipou
+- manager → mênijer
+- folder → fóuder
+- give up → guiv âp
+- to leverage → tu lé-vê-ridj
+WRONG for "to leverage": "álá-van-kaar", "alavancár" (that is Portuguese alavancar; leverage has no n and no k).
+NEVER put the Portuguese term, a synonym, or a lightly accented copy of either word in "phonetic".`;
 }
 
 interface ChatTurn {
@@ -217,6 +203,7 @@ async function postChat(opts: {
   /** When true, ask Ollama for a JSON object (vocabulary generation). */
   json?: boolean;
   timeoutMessage?: string;
+  numPredict?: number;
 }): Promise<string> {
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const ctrl = new AbortController();
@@ -233,7 +220,10 @@ async function postChat(opts: {
         stream: false,
         think: false,
         ...(opts.json ? { format: "json" as const } : {}),
-        options: { temperature: opts.temperature ?? 0.45 },
+        options: {
+          temperature: opts.temperature ?? 0.45,
+          ...(opts.numPredict ? { num_predict: opts.numPredict } : {}),
+        },
         messages: opts.messages,
       }),
     });
@@ -269,12 +259,14 @@ async function chatJson(opts: {
   user: string;
   timeoutMs?: number;
   temperature?: number;
+  numPredict?: number;
 }): Promise<Record<string, unknown>> {
   const content = await postChat({
     config: opts.config,
     timeoutMs: opts.timeoutMs,
     temperature: opts.temperature,
     json: true,
+    numPredict: opts.numPredict,
     messages: [
       { role: "system", content: opts.system },
       { role: "user", content: opts.user },
@@ -375,19 +367,9 @@ function normalizeExcludeTerm(term: string): string {
   return term.trim().toLowerCase();
 }
 
-function pickExcludeSample(terms: string[], cap: number, salt: number): string[] {
-  if (terms.length <= cap) return [...terms];
-  // Deterministic window so successive batches see different slices
-  const start = salt % terms.length;
-  const out: string[] = [];
-  for (let i = 0; i < terms.length && out.length < cap; i++) {
-    out.push(terms[(start + i) % terms.length]);
-  }
-  return out;
-}
-
 /**
- * One Ollama batch of themed vocabulary pairs (no practice links).
+ * One Ollama response of themed vocabulary pairs (no practice links).
+ * `excludeTerms` is the full stored list for this language, not a sample.
  */
 export async function generateThemePackBatch(opts: {
   config: LlmConfig;
@@ -397,7 +379,6 @@ export async function generateThemePackBatch(opts: {
   cefrLevel: CefrLevel;
   wordCount: number;
   excludeTerms: string[];
-  batchIndex: number;
   timeoutMs?: number;
 }): Promise<SuggestedPair[]> {
   const theme = opts.theme.trim();
@@ -408,13 +389,13 @@ export async function generateThemePackBatch(opts: {
     Math.max(8, opts.wordCount)
   );
   const level = opts.cefrLevel;
-  const excludeSample = pickExcludeSample(
-    opts.excludeTerms.map(normalizeExcludeTerm).filter(Boolean),
-    EXCLUDE_PROMPT_CAP,
-    opts.batchIndex * 37
-  );
-  const excludeBlock = excludeSample.length
-    ? `\nAlready known — never repeat these terms:\n${excludeSample.join(", ")}`
+  const known = [
+    ...new Set(opts.excludeTerms.map(normalizeExcludeTerm).filter(Boolean)),
+  ];
+  const excludeBlock = known.length
+    ? `Source terms already stored in the learner database. Never output any of these terms again:\n${known
+        .map((term) => `- ${term}`)
+        .join("\n")}\n\n`
     : "";
 
   const learner = learnerLangName(opts.langFrom);
@@ -431,7 +412,7 @@ Rules:
   - B1/B2: general intermediate vocabulary; light domain terms and collocations OK
   - C1/C2: advanced / nuanced chunks within the theme
 - Prefer items at ${level}; allow a little stretch toward the next level, never jump two levels
-- Mix the batch: about half single concrete words (car, bus), about half chunks of 2–4 words that need company (phrasal verbs, collocations, fixed frames)
+- Mix the set: about half single concrete words (car, bus), about half chunks of 2–4 words that need company (phrasal verbs, collocations, fixed frames)
 - term = the source-language word or chunk (1–5 words) in "${opts.langFrom}" that can appear on a web page. No full sentence. No period, question mark, or exclamation mark.
 - translation = the equivalent word or chunk (1–6 words) in "${opts.langTo}". No full sentence and no . ! ?
 - example = ONE short spoken sentence in ${target} that contains the translation chunk exactly as written. Not a definition. Under 15 words. This sentence is not the page match.
@@ -441,35 +422,36 @@ Rules:
   - NEVER IPA, never slash notation (/…/)
   - NEVER copy the translation with only accent marks (volume→volumë is WRONG)
   - NEVER use the ${learner} pronunciation of a cognate; encode the ${target} sound
-  - Keep phonetic to the chunk (a few informal syllables)
+  - Spell every word of the translation, left to right. Do not cap the chunk at a few syllables.
 ${phoneticExamples}
 - Return exactly ${wordCount} useful NEW pairs (no proper names as terms)
-- Do not repeat any term from the exclusion list
+- Do not repeat any source term from the stored list above
 - Prefer variety; avoid near-duplicates of excluded terms
 - No markdown, no explanations outside JSON
 /no_think`;
 
-  const user = `Learning theme: "${theme}"
+  const user = `${excludeBlock}Learning theme: "${theme}"
 CEFR level: ${level}
 Language pair: ${opts.langFrom} → ${opts.langTo} (learner speaks ${opts.langFrom}; learning ${opts.langTo})
 Each item is a word or a short chunk, plus one ${target} example sentence that contains "translation" exactly.
-Phonetic = sound of "translation" only, in ${opts.langFrom} letters (gate→gueit, give up→guiv âp). Never reuse "term" as phonetic.
-Batch ${opts.batchIndex + 1}: generate ${wordCount} fresh items.${excludeBlock}`;
+Phonetic = sound of "translation" only, in ${opts.langFrom} letters (gate→gueit, give up→guiv âp, to leverage→tu lé-vê-ridj). Never reuse "term" as phonetic.
+Generate ${wordCount} new items that are not in the stored list.`;
 
   const parsed = await chatJson({
     config: opts.config,
     system,
     user,
-    timeoutMs: opts.timeoutMs,
-    temperature: 0.4 + Math.min(0.35, opts.batchIndex * 0.02),
+    timeoutMs: opts.timeoutMs ?? THEME_GENERATION_TIMEOUT_MS,
+    temperature: 0.5,
+    numPredict: THEME_GENERATION_NUM_PREDICT,
   });
 
   return parsePairs(parsed.pairs, wordCount);
 }
 
 /**
- * Fill a themed vocabulary pool via multiple Ollama batches.
- * Client-side dedupe against `excludeTerms` is authoritative.
+ * One Ollama call for a full theme pack.
+ * Stored terms are sent in the prompt and filtered again before save.
  */
 export async function generateThemePack(opts: {
   config: LlmConfig;
@@ -479,59 +461,41 @@ export async function generateThemePack(opts: {
   cefrLevel: CefrLevel;
   excludeTerms?: string[];
   targetCount?: number;
-  batchSize?: number;
-  maxBatches?: number;
   timeoutMs?: number;
 }): Promise<ThemePack> {
-  const target = opts.targetCount ?? THEME_PACK_WORD_COUNT;
-  const batchSize = opts.batchSize ?? THEME_PACK_BATCH_SIZE;
-  const maxBatches = opts.maxBatches ?? THEME_PACK_MAX_BATCHES;
-
+  const target = Math.min(
+    MAX_THEME_WORDS,
+    Math.max(8, opts.targetCount ?? THEME_PACK_WORD_COUNT)
+  );
   const blocked = new Set(
     (opts.excludeTerms ?? []).map(normalizeExcludeTerm).filter(Boolean)
   );
+
+  const batch = await generateThemePackBatch({
+    config: opts.config,
+    theme: opts.theme,
+    langFrom: opts.langFrom,
+    langTo: opts.langTo,
+    cefrLevel: opts.cefrLevel,
+    wordCount: target,
+    excludeTerms: [...blocked],
+    timeoutMs: opts.timeoutMs,
+  });
+
   const accepted: SuggestedPair[] = [];
-  let emptyStreak = 0;
-
-  for (let batchIndex = 0; batchIndex < maxBatches; batchIndex++) {
+  for (const p of batch) {
+    const key = normalizeExcludeTerm(p.term);
+    if (!key || blocked.has(key)) continue;
+    blocked.add(key);
+    accepted.push(p);
     if (accepted.length >= target) break;
-
-    const need = Math.min(batchSize, target - accepted.length);
-    const batch = await generateThemePackBatch({
-      config: opts.config,
-      theme: opts.theme,
-      langFrom: opts.langFrom,
-      langTo: opts.langTo,
-      cefrLevel: opts.cefrLevel,
-      wordCount: need,
-      excludeTerms: [...blocked],
-      batchIndex,
-      timeoutMs: opts.timeoutMs,
-    });
-
-    let addedThisBatch = 0;
-    for (const p of batch) {
-      const key = normalizeExcludeTerm(p.term);
-      if (!key || blocked.has(key)) continue;
-      blocked.add(key);
-      accepted.push(p);
-      addedThisBatch++;
-      if (accepted.length >= target) break;
-    }
-
-    if (addedThisBatch === 0) {
-      emptyStreak++;
-      if (emptyStreak >= 3) break;
-    } else {
-      emptyStreak = 0;
-    }
   }
 
   if (!accepted.length) {
     throw new OllamaError("Model returned no new vocabulary for this theme");
   }
 
-  return { pairs: accepted.slice(0, target) };
+  return { pairs: accepted };
 }
 
 const PHONETIC_REFRESH_BATCH = 20;
@@ -577,7 +541,7 @@ Rules:
 - Example: term=portão translation=gate → phonetic=gueit (NOT portão, NOT pörtão)
 - NEVER IPA; NEVER slash notation
 - NEVER copy the translation with only accent marks (volume→volumë is WRONG; use vólium)
-- Keep each phonetic short (1–4 informal syllables)
+- Spell every English word, left to right. "to leverage" is "tu lé-vê-ridj", never a short Portuguese lookalike.
 ${phoneticExamples}
 - Return one item per input pair (same term + translation)
 - No markdown outside JSON

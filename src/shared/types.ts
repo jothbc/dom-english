@@ -1,6 +1,6 @@
 export type WordStatus = "learning" | "learned" | "reinforce";
 
-export type WordSource = "builtin" | "user" | "llm";
+export type WordSource = "user" | "llm";
 
 /** CEFR proficiency for target-language vocabulary difficulty. */
 export type CefrLevel = "A1" | "A2" | "B1" | "B2" | "C1" | "C2";
@@ -146,13 +146,9 @@ export const LLM_MODEL_OPTIONS = [
 
 export const DEFAULT_SRS_EASE = 2.5;
 /** Target vocabulary count from one "Gerar palavras" click. */
-export const THEME_PACK_WORD_COUNT = 300;
-/** Words requested per Ollama batch while filling the pack. */
-export const THEME_PACK_BATCH_SIZE = 25;
-/** Max Ollama round-trips per generation (stops early when target is met). */
-export const THEME_PACK_MAX_BATCHES = 20;
-/** Max pairs accepted from a single model response. */
-export const MAX_THEME_WORDS = THEME_PACK_BATCH_SIZE;
+export const THEME_PACK_WORD_COUNT = 100;
+/** Max pairs accepted from the single model response. */
+export const MAX_THEME_WORDS = THEME_PACK_WORD_COUNT;
 /**
  * Lexicon shape. 1 = loose words only.
  * 2 = words or short chunks, each with an example sentence.

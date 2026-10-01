@@ -308,7 +308,7 @@ async function requestThemePack(): Promise<void> {
   await persistLlm();
   await setLearningTheme(themeInputEl.value);
   setStatus(
-    `Gerando ~${THEME_PACK_WORD_COUNT} palavras (pode levar alguns minutos)…`
+    `Gerando ${THEME_PACK_WORD_COUNT} palavras novas (pode levar alguns minutos)…`
   );
   generateThemeBtn.disabled = true;
 

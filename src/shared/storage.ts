@@ -19,7 +19,7 @@ import {
   type WordStateMap,
   type WordStatus,
 } from "./types.js";
-import { WORD_LIST } from "../data/words.js";
+import { acceptLearnerPhonetic } from "./phonetic.js";
 import { applyStatusToSrs, isSrsDue } from "./srs.js";
 import { todayKey } from "./storage-day.js";
 
@@ -66,29 +66,15 @@ export function effectiveTheme(theme: string): string {
 }
 
 /**
- * Drop phonetics that copy the target with accents (volume→volumë) or
- * copy the source term (gate/portão → pörtão) instead of the foreign sound.
+ * Drop phonetics that copy either word, or that spell a Portuguese meaning
+ * instead of the English sound (to leverage → álá-van-kaar).
  */
 function sanitizeStoredPhonetic(
   raw: string | undefined,
   translation: string,
   term?: string
 ): string | undefined {
-  if (!raw) return undefined;
-  const p = raw.trim();
-  if (!p) return undefined;
-  const fold = (s: string) =>
-    s
-      .toLowerCase()
-      .normalize("NFD")
-      .replace(/[\u0300-\u036f]/g, "")
-      .replace(/[^a-z0-9\s]/g, "")
-      .trim();
-  const folded = fold(p);
-  if (!folded) return undefined;
-  if (folded === fold(translation)) return undefined;
-  if (term && folded === fold(term)) return undefined;
-  return p;
+  return acceptLearnerPhonetic(raw, translation, term);
 }
 
 function clampQuota(n: unknown): number {
@@ -131,9 +117,7 @@ function normalizeCustomWords(raw: unknown): WordPair[] {
       continue;
     }
     const source: WordSource =
-      w.source === "llm" || w.source === "user" || w.source === "builtin"
-        ? w.source
-        : "llm";
+      w.source === "llm" || w.source === "user" ? w.source : "llm";
     const en = w.en.trim();
     const pt = w.pt.trim();
     out.push({
@@ -328,35 +312,11 @@ export function pairMatchesLang(w: WordPair, pair: LangPair): boolean {
   return from === pair.from && to === pair.to;
 }
 
-/**
- * When a theme pack exists, use it as the active lexicon (scoped learning).
- * Otherwise fall back to the builtin everyday list.
- */
+/** Active lexicon is only what Gerar palavras (or the user) stored. */
 export async function getLexicon(pair?: LangPair): Promise<WordPair[]> {
   const data = await loadStorage();
   const lang = pair ?? data.activeLangPair;
-  const themeWords = data.customWords.filter(
-    (w) => pairMatchesLang(w, lang) && (w.source === "llm" || !w.source)
-  );
-
-  // Theme pack (including everyday LLM pack) wins when present
-  if (themeWords.length > 0) {
-    return themeWords;
-  }
-
-  const byId = new Map<string, WordPair>();
-  for (const w of WORD_LIST) {
-    const normalized: WordPair = {
-      ...w,
-      source: w.source ?? "builtin",
-      langFrom: w.langFrom ?? "pt",
-      langTo: w.langTo ?? "en",
-    };
-    if (pairMatchesLang(normalized, lang)) {
-      byId.set(normalized.id, normalized);
-    }
-  }
-  return [...byId.values()];
+  return data.customWords.filter((w) => pairMatchesLang(w, lang));
 }
 
 export async function setDailyQuota(quota: number): Promise<void> {
@@ -405,7 +365,7 @@ export function termKey(langFrom: string, term: string): string {
 }
 
 /**
- * All known source terms for a language (customWords + matching builtins).
+ * Stored source terms for a language.
  * Used to exclude duplicates from LLM generation and merge.
  */
 export function collectExistingTerms(
@@ -424,13 +384,6 @@ export function collectExistingTerms(
       const t = normalizeTerm(w.pt);
       if (t) seen.add(t);
     }
-  }
-
-  for (const w of WORD_LIST) {
-    const wFrom = (w.langFrom ?? "pt").toLowerCase();
-    if (wFrom !== from) continue;
-    const t = normalizeTerm(w.pt);
-    if (t) seen.add(t);
   }
 
   return [...seen];
@@ -573,11 +526,6 @@ export async function mergeThemePack(opts: {
       .filter((w) => (w.langFrom ?? "pt").toLowerCase() === langFrom)
       .map((w) => termKey(langFrom, w.pt))
   );
-  // Also block builtins so we do not duplicate the fallback lexicon
-  for (const w of WORD_LIST) {
-    if ((w.langFrom ?? "pt").toLowerCase() !== langFrom) continue;
-    existingKeys.add(termKey(langFrom, w.pt));
-  }
 
   const merged = [...pool];
   let added = 0;
