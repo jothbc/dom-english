@@ -216,6 +216,13 @@ section {
   color: var(--muted);
 }
 
+.list .example {
+  margin-top: 4px;
+  color: var(--fg);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
 .status-row {
   display: flex;
   flex-wrap: wrap;

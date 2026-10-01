@@ -6,6 +6,7 @@ import {
   DEFAULT_LLM_CONFIG,
   MAX_DAILY_QUOTA,
   MIN_DAILY_QUOTA,
+  VOCAB_SHAPE_CHUNKS,
   type CefrLevel,
   type LangPair,
   type LlmConfig,
@@ -43,6 +44,7 @@ const STORAGE_KEYS = [
   "themePackLevel",
   "wordsExposedToday",
   "wordsRevealedToday",
+  "vocabShape",
 ] as const;
 
 function normalizeCefr(raw: unknown): CefrLevel {
@@ -94,18 +96,8 @@ function clampQuota(n: unknown): number {
   return Math.min(MAX_DAILY_QUOTA, Math.max(MIN_DAILY_QUOTA, Math.round(v)));
 }
 
-function normalizeLangPair(raw: unknown): LangPair {
-  if (
-    raw &&
-    typeof raw === "object" &&
-    typeof (raw as LangPair).from === "string" &&
-    typeof (raw as LangPair).to === "string"
-  ) {
-    return {
-      from: (raw as LangPair).from.toLowerCase(),
-      to: (raw as LangPair).to.toLowerCase(),
-    };
-  }
+/** The product is Portuguese → English only. Other stored pairs are ignored. */
+function normalizeLangPair(_raw: unknown): LangPair {
   return { ...DEFAULT_LANG_PAIR };
 }
 
@@ -160,9 +152,30 @@ function normalizeCustomWords(raw: unknown): WordPair[] {
       tags: Array.isArray(w.tags)
         ? w.tags.filter((t) => typeof t === "string")
         : undefined,
+      ...normalizeExample(w.example),
     });
   }
   return out;
+}
+
+function normalizeExample(
+  raw: unknown
+): { example: string } | Record<string, never> {
+  if (typeof raw !== "string") return {};
+  const text = raw.trim();
+  if (text.length < 8 || text.length > 180) return {};
+  return { example: text };
+}
+
+function sameLangPair(
+  word: { langFrom?: string; langTo?: string },
+  langFrom: string,
+  langTo: string
+): boolean {
+  return (
+    (word.langFrom ?? "pt").toLowerCase() === langFrom.toLowerCase() &&
+    (word.langTo ?? "en").toLowerCase() === langTo.toLowerCase()
+  );
 }
 
 function normalizeLinks(raw: unknown): SuggestedLink[] {
@@ -220,7 +233,12 @@ export async function ensureStorageDefaults(): Promise<void> {
   if (!Array.isArray(current.customWords)) {
     patch.customWords = [];
   }
-  if (!current.activeLangPair) {
+  const storedPair = current.activeLangPair as LangPair | undefined;
+  if (
+    !storedPair ||
+    storedPair.from !== DEFAULT_LANG_PAIR.from ||
+    storedPair.to !== DEFAULT_LANG_PAIR.to
+  ) {
     patch.activeLangPair = { ...DEFAULT_LANG_PAIR };
   }
   if (!current.srsByWordId || typeof current.srsByWordId !== "object") {
@@ -297,6 +315,10 @@ export async function loadStorage(): Promise<StorageData> {
         : "",
     wordsExposedToday: normalizeIdList(raw.wordsExposedToday),
     wordsRevealedToday: normalizeIdList(raw.wordsRevealedToday),
+    vocabShape:
+      typeof raw.vocabShape === "number" && raw.vocabShape > 0
+        ? raw.vocabShape
+        : 1,
   };
 }
 
@@ -339,17 +361,6 @@ export async function getLexicon(pair?: LangPair): Promise<WordPair[]> {
 
 export async function setDailyQuota(quota: number): Promise<void> {
   await chrome.storage.local.set({ dailyQuota: clampQuota(quota) });
-}
-
-export async function setActiveLangPair(pair: LangPair): Promise<void> {
-  await chrome.storage.local.set({
-    activeLangPair: {
-      from: pair.from.toLowerCase(),
-      to: pair.to.toLowerCase(),
-    },
-    wordsShownToday: [],
-    themePackDayKey: "",
-  });
 }
 
 export async function setLlmConfig(
@@ -399,16 +410,20 @@ export function termKey(langFrom: string, term: string): string {
  */
 export function collectExistingTerms(
   data: StorageData,
-  langFrom?: string
+  langFrom?: string,
+  opts?: { includeCustom?: boolean }
 ): string[] {
   const from = (langFrom ?? data.activeLangPair.from).toLowerCase();
   const seen = new Set<string>();
+  const includeCustom = opts?.includeCustom !== false;
 
-  for (const w of data.customWords) {
-    const wFrom = (w.langFrom ?? "pt").toLowerCase();
-    if (wFrom !== from) continue;
-    const t = normalizeTerm(w.pt);
-    if (t) seen.add(t);
+  if (includeCustom) {
+    for (const w of data.customWords) {
+      const wFrom = (w.langFrom ?? "pt").toLowerCase();
+      if (wFrom !== from) continue;
+      const t = normalizeTerm(w.pt);
+      if (t) seen.add(t);
+    }
   }
 
   for (const w of WORD_LIST) {
@@ -425,6 +440,8 @@ export interface MergeThemePackResult {
   added: number;
   skipped: number;
   totalForLang: number;
+  /** True when this generate replaced the pre-chunk pool for the active pair. */
+  replacedLegacy: boolean;
 }
 
 export interface UpdatePhoneticsResult {
@@ -520,9 +537,39 @@ export async function mergeThemePack(opts: {
   const langFrom = data.activeLangPair.from;
   const langTo = data.activeLangPair.to;
   const themeTag = effectiveTheme(opts.theme).trim();
+  const hasIncoming = opts.pairs.some(
+    (pair) => pair.term.trim() && pair.translation.trim()
+  );
+  const replacedLegacy =
+    (data.vocabShape ?? 1) < VOCAB_SHAPE_CHUNKS && hasIncoming;
+
+  let pool = data.customWords;
+  let wordStates = data.wordStates;
+  let srsByWordId = data.srsByWordId;
+  let wordsExposedToday = data.wordsExposedToday;
+  let wordsRevealedToday = data.wordsRevealedToday;
+
+  if (replacedLegacy) {
+    const dropped = new Set(
+      pool
+        .filter((word) => sameLangPair(word, langFrom, langTo))
+        .map((word) => word.id)
+    );
+    pool = pool.filter((word) => !dropped.has(word.id));
+    if (dropped.size) {
+      wordStates = { ...wordStates };
+      srsByWordId = { ...srsByWordId };
+      for (const id of dropped) {
+        delete wordStates[id];
+        delete srsByWordId[id];
+      }
+      wordsExposedToday = wordsExposedToday.filter((id) => !dropped.has(id));
+      wordsRevealedToday = wordsRevealedToday.filter((id) => !dropped.has(id));
+    }
+  }
 
   const existingKeys = new Set(
-    data.customWords
+    pool
       .filter((w) => (w.langFrom ?? "pt").toLowerCase() === langFrom)
       .map((w) => termKey(langFrom, w.pt))
   );
@@ -532,7 +579,7 @@ export async function mergeThemePack(opts: {
     existingKeys.add(termKey(langFrom, w.pt));
   }
 
-  const merged = [...data.customWords];
+  const merged = [...pool];
   let added = 0;
   let skipped = 0;
   const batchSeen = new Set<string>();
@@ -552,11 +599,13 @@ export async function mergeThemePack(opts: {
     batchSeen.add(key);
     existingKeys.add(key);
     const phonetic = sanitizeStoredPhonetic(p.phonetic, en, pt);
+    const example = normalizeExample(p.example);
     merged.push({
       id: key,
       pt,
       en,
       ...(phonetic ? { phonetic } : {}),
+      ...example,
       status: "learning",
       source: "llm",
       langFrom,
@@ -577,11 +626,16 @@ export async function mergeThemePack(opts: {
     themePackDayKey: day,
     themePackTheme: themeTag.toLowerCase(),
     themePackLevel: level,
+    vocabShape: VOCAB_SHAPE_CHUNKS,
+    wordStates,
+    srsByWordId,
+    wordsExposedToday,
+    wordsRevealedToday,
     // New pack should reshuffle today's list from the enlarged pool
     wordsShownToday: [],
   });
 
-  return { added, skipped, totalForLang };
+  return { added, skipped, totalForLang, replacedLegacy };
 }
 
 /** @deprecated Use mergeThemePack — kept name alias for older call sites. */

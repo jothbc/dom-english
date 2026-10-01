@@ -1,6 +1,5 @@
 import {
   CEFR_LEVEL_OPTIONS,
-  LANG_PAIR_OPTIONS,
   LLM_MODEL_OPTIONS,
   THEME_PACK_WORD_COUNT,
   type CefrLevel,
@@ -12,7 +11,6 @@ import {
   listLexiconForDb,
   loadStorage,
   refillTodaysWords,
-  setActiveLangPair,
   setDailyQuota,
   setLearningTheme,
   setLlmConfig,
@@ -24,9 +22,7 @@ const quotaEl = document.getElementById("quota") as HTMLInputElement;
 const quotaValueEl = document.getElementById("quotaValue") as HTMLOutputElement;
 const todayListEl = document.getElementById("todayList") as HTMLUListElement;
 const statusMsgEl = document.getElementById("statusMsg") as HTMLSpanElement;
-const langPairEl = document.getElementById("langPair") as HTMLSelectElement;
 const cefrLevelEl = document.getElementById("cefrLevel") as HTMLSelectElement;
-const pairLabelEl = document.getElementById("pairLabel") as HTMLParagraphElement;
 const themeInputEl = document.getElementById("themeInput") as HTMLInputElement;
 const generateThemeBtn = document.getElementById(
   "generateThemeBtn"
@@ -67,19 +63,13 @@ let dbRowsCache: Array<{
   id: string;
   pt: string;
   en: string;
+  example?: string;
   status: WordStatus;
   exposed: boolean;
 }> = [];
 
 function setStatus(msg: string): void {
   statusMsgEl.textContent = msg;
-}
-
-function pairLabel(from: string, to: string): string {
-  const opt = LANG_PAIR_OPTIONS.find((o) => o.from === from && o.to === to);
-  return opt
-    ? `${opt.label} no navegador`
-    : `${from.toUpperCase()} → ${to.toUpperCase()}`;
 }
 
 const STATUS_BUTTONS: Array<{ key: WordStatus; label: string }> = [
@@ -182,6 +172,12 @@ async function refreshToday(): Promise<void> {
     pt.className = "pt";
     pt.textContent = w.pt;
     left.append(en, pt);
+    if (w.example) {
+      const example = document.createElement("div");
+      example.className = "example";
+      example.textContent = w.example;
+      left.append(example);
+    }
 
     const badge = document.createElement("span");
     badge.className = `badge ${w.exposed ? "seen" : "unseen"}`;
@@ -221,6 +217,7 @@ function renderDbRows(filter: string): void {
         (r) =>
           r.pt.toLowerCase().includes(q) ||
           r.en.toLowerCase().includes(q) ||
+          (r.example ?? "").toLowerCase().includes(q) ||
           r.status.includes(q)
       )
     : dbRowsCache;
@@ -247,6 +244,7 @@ function renderDbRows(filter: string): void {
     const tdEn = document.createElement("td");
     tdEn.className = "translation";
     tdEn.textContent = r.en;
+    if (r.example) tdEn.title = r.example;
 
     const tdStatus = document.createElement("td");
     const select = document.createElement("select");
@@ -323,6 +321,7 @@ async function requestThemePack(): Promise<void> {
       skipped?: number;
       total?: number;
       generated?: number;
+      replacedLegacy?: boolean;
       error?: string;
     };
 
@@ -330,8 +329,11 @@ async function requestThemePack(): Promise<void> {
       setStatus(res?.error ?? "Falha ao gerar");
       return;
     }
+    const lead = res.replacedLegacy
+      ? "Pool antigo deste idioma substituído. "
+      : "";
     setStatus(
-      `Pronto: +${res.pairs ?? 0} novas (pool: ${res.total ?? "—"}; ignoradas: ${res.skipped ?? 0})`
+      `${lead}Pronto: +${res.pairs ?? 0} novas (pool: ${res.total ?? "—"}; ignoradas: ${res.skipped ?? 0})`
     );
     await refreshAll();
   } catch {
@@ -364,15 +366,6 @@ async function onRefillClick(): Promise<void> {
 }
 
 async function init(): Promise<void> {
-  for (const opt of LANG_PAIR_OPTIONS) {
-    const o = document.createElement("option");
-    o.value = opt.id;
-    o.textContent = opt.label;
-    o.dataset.from = opt.from;
-    o.dataset.to = opt.to;
-    langPairEl.appendChild(o);
-  }
-
   for (const opt of CEFR_LEVEL_OPTIONS) {
     const o = document.createElement("option");
     o.value = opt.id;
@@ -391,16 +384,6 @@ async function init(): Promise<void> {
   quotaValueEl.value = String(data.dailyQuota);
   themeInputEl.value = data.learningTheme;
   cefrLevelEl.value = data.proficiencyLevel;
-
-  const match = LANG_PAIR_OPTIONS.find(
-    (o) =>
-      o.from === data.activeLangPair.from && o.to === data.activeLangPair.to
-  );
-  langPairEl.value = match?.id ?? "pt-en";
-  pairLabelEl.textContent = pairLabel(
-    data.activeLangPair.from,
-    data.activeLangPair.to
-  );
 
   llmUrlEl.value = data.llmConfig.baseUrl;
   llmModelEl.value = data.llmConfig.model;
@@ -427,16 +410,6 @@ async function init(): Promise<void> {
       }
     }
     setStatus(`Cota salva: ${n}/dia`);
-    await refreshAll();
-  });
-
-  langPairEl.addEventListener("change", async () => {
-    const selected = langPairEl.selectedOptions[0];
-    const from = selected.dataset.from ?? "pt";
-    const to = selected.dataset.to ?? "en";
-    await setActiveLangPair({ from, to });
-    pairLabelEl.textContent = pairLabel(from, to);
-    setStatus(`Idioma: ${from.toUpperCase()} → ${to.toUpperCase()}`);
     await refreshAll();
   });
 

@@ -39,6 +39,7 @@ interface ActiveWord {
   status: WordStatus;
   ptLower: string;
   phonetic?: string;
+  example?: string;
   langTo: string;
 }
 
@@ -131,6 +132,7 @@ function wrapMatch(matchText: string, word: ActiveWord): HTMLSpanElement {
   span.dataset.status = word.status;
   span.dataset.langTo = word.langTo;
   if (word.phonetic) span.dataset.phonetic = word.phonetic;
+  if (word.example) span.dataset.example = word.example;
   span.setAttribute("tabindex", "0");
   span.setAttribute("role", "button");
   // Do not leak the translation in title/aria — reveal only via tooltip button
@@ -270,8 +272,9 @@ function payloadFromEl(el: HTMLElement): TooltipPayload | null {
   if (!wordId || !pt || !en) return null;
   const status = (el.dataset.status as WordStatus) || "learning";
   const phonetic = el.dataset.phonetic || undefined;
+  const example = el.dataset.example || undefined;
   const speakLang = el.dataset.langTo || "en";
-  return { wordId, pt, en, status, phonetic, speakLang };
+  return { wordId, pt, en, status, phonetic, example, speakLang };
 }
 
 function onActivate(target: EventTarget | null): void {
@@ -371,6 +374,7 @@ async function init(): Promise<void> {
       status: w.status,
       ptLower: w.pt.toLowerCase(),
       phonetic: w.phonetic,
+      example: w.example,
       langTo: w.langTo ?? defaultLangTo,
     }));
 
@@ -388,6 +392,7 @@ async function init(): Promise<void> {
             status: w.status,
             ptLower: w.pt.toLowerCase(),
             phonetic: w.phonetic,
+            example: w.example,
             langTo: w.langTo ?? "en",
           });
         }

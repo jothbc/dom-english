@@ -23,6 +23,11 @@ export interface WordPair {
    * (e.g. PT→EN: volume → "vólium", never "volumë").
    */
   phonetic?: string;
+  /**
+   * One short target-language sentence that uses `en`.
+   * Shown in the tooltip and sent to the tutor. Never highlighted on the page.
+   */
+  example?: string;
   status: WordStatus;
   source?: WordSource;
   langFrom?: string;
@@ -57,6 +62,8 @@ export interface SuggestedPair {
   translation: string;
   /** Informal phonetic of `translation` for speakers of the source language. */
   phonetic?: string;
+  /** One short target-language sentence that uses `translation`. */
+  example?: string;
   context?: string;
 }
 
@@ -97,6 +104,8 @@ export interface StorageData {
   wordsExposedToday: string[];
   /** Word ids whose translation was revealed today (needs reinforce). */
   wordsRevealedToday: string[];
+  /** See VOCAB_SHAPE_CHUNKS. Missing or 1 means the LLM pool is still loose words. */
+  vocabShape: number;
 }
 
 export const DEFAULT_DAILY_QUOTA = 5;
@@ -123,18 +132,6 @@ export const CEFR_LEVEL_OPTIONS: Array<{
   { id: "C2", label: "C2 — proficiência" },
 ];
 
-export const LANG_PAIR_OPTIONS: Array<{
-  id: string;
-  from: string;
-  to: string;
-  label: string;
-}> = [
-  { id: "pt-en", from: "pt", to: "en", label: "PT → EN" },
-  { id: "en-pt", from: "en", to: "pt", label: "EN → PT" },
-  { id: "es-en", from: "es", to: "en", label: "ES → EN" },
-  { id: "pt-es", from: "pt", to: "es", label: "PT → ES" },
-];
-
 export const DEFAULT_LLM_CONFIG: LlmConfig = {
   enabled: true,
   baseUrl: "http://127.0.0.1:11434",
@@ -156,3 +153,9 @@ export const THEME_PACK_BATCH_SIZE = 25;
 export const THEME_PACK_MAX_BATCHES = 20;
 /** Max pairs accepted from a single model response. */
 export const MAX_THEME_WORDS = THEME_PACK_BATCH_SIZE;
+/**
+ * Lexicon shape. 1 = loose words only.
+ * 2 = words or short chunks, each with an example sentence.
+ * The next Gerar palavras replaces the active pair's LLM pool when stored shape is older.
+ */
+export const VOCAB_SHAPE_CHUNKS = 2;
