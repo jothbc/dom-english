@@ -18,8 +18,11 @@ import { acceptLearnerPhonetic } from "./phonetic.js";
 const DEFAULT_TIMEOUT_MS = 90_000;
 /** One 100-pair JSON response on a local 8B model. */
 const THEME_GENERATION_TIMEOUT_MS = 6 * 60_000;
-/** Caps the reply. Context length stays the Modelfile value. */
-const THEME_GENERATION_NUM_PREDICT = 8192;
+/**
+ * Caps the reply. 100 pairs with examples run past 8k tokens and the JSON
+ * is cut mid-array. Context length stays the Modelfile value.
+ */
+const THEME_GENERATION_NUM_PREDICT = 16384;
 
 export class OllamaError extends Error {
   constructor(message: string) {
@@ -67,16 +70,79 @@ interface ChatResponse {
   error?: string;
 }
 
+/** Index of the closing brace for the object that starts at `start`, or -1. */
+function findObjectEnd(text: string, start: number): number {
+  if (text[start] !== "{") return -1;
+  let depth = 0;
+  let inString = false;
+  let escape = false;
+  for (let i = start; i < text.length; i++) {
+    const c = text[i];
+    if (inString) {
+      if (escape) {
+        escape = false;
+        continue;
+      }
+      if (c === "\\") {
+        escape = true;
+        continue;
+      }
+      if (c === '"') inString = false;
+      continue;
+    }
+    if (c === '"') {
+      inString = true;
+      continue;
+    }
+    if (c === "{") depth++;
+    else if (c === "}") {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Pull every finished object out of a truncated `{"pairs":[...]}` body.
+ * A num_predict cutoff leaves the last element unclosed; the earlier ones are usable.
+ */
+function salvagePairObjects(text: string): unknown[] {
+  const pairsKey = text.search(/"pairs"\s*:/);
+  const arrayAt = text.indexOf("[", pairsKey >= 0 ? pairsKey : 0);
+  if (arrayAt < 0) return [];
+  const objects: unknown[] = [];
+  let i = arrayAt + 1;
+  while (i < text.length) {
+    while (i < text.length && /[\s,]/.test(text[i] ?? "")) i++;
+    if (text[i] !== "{") break;
+    const end = findObjectEnd(text, i);
+    if (end < 0) break;
+    try {
+      objects.push(JSON.parse(text.slice(i, end + 1)));
+    } catch {
+      break;
+    }
+    i = end + 1;
+  }
+  return objects;
+}
+
 function parseJsonObject(raw: string): Record<string, unknown> {
-  let text = raw.trim();
+  let text = stripThink(raw).trim();
   const fence = text.match(/```(?:json)?\s*([\s\S]*?)```/);
   if (fence) text = fence[1].trim();
 
-  try {
-    const parsed = JSON.parse(text);
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>;
+  const asObject = (value: unknown): Record<string, unknown> | undefined => {
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      return value as Record<string, unknown>;
     }
+    return undefined;
+  };
+
+  try {
+    const parsed = asObject(JSON.parse(text));
+    if (parsed) return parsed;
   } catch {
     /* fall through */
   }
@@ -84,11 +150,16 @@ function parseJsonObject(raw: string): Record<string, unknown> {
   const start = text.indexOf("{");
   const end = text.lastIndexOf("}");
   if (start >= 0 && end > start) {
-    const parsed = JSON.parse(text.slice(start, end + 1));
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>;
+    try {
+      const parsed = asObject(JSON.parse(text.slice(start, end + 1)));
+      if (parsed) return parsed;
+    } catch {
+      /* truncated tail */
     }
   }
+
+  const salvaged = salvagePairObjects(text);
+  if (salvaged.length) return { pairs: salvaged };
   throw new OllamaError("Model returned invalid JSON");
 }
 
