@@ -188,6 +188,20 @@ chrome.runtime.onMessage.addListener((msg: IncomingMessage, _sender, sendRespons
           cefrLevel: data.proficiencyLevel,
           excludeTerms,
           targetCount: THEME_PACK_WORD_COUNT,
+          onProgress: (step) => {
+            const message =
+              step === "words"
+                ? `1/3 Gerando ${THEME_PACK_WORD_COUNT} palavras…`
+                : step === "examples"
+                  ? "2/3 Escrevendo frases de uso…"
+                  : "3/3 Gerando fonética…";
+            void chrome.runtime
+              .sendMessage({
+                type: "dom-english-generate-progress",
+                message,
+              })
+              .catch(() => undefined);
+          },
         });
 
         const merged = await mergeThemePack({
@@ -202,6 +216,8 @@ chrome.runtime.onMessage.addListener((msg: IncomingMessage, _sender, sendRespons
           skipped: merged.skipped,
           total: merged.totalForLang,
           generated: pack.pairs.length,
+          examples: pack.pairs.filter((pair) => pair.example).length,
+          phonetics: pack.pairs.filter((pair) => pair.phonetic).length,
           replacedLegacy: merged.replacedLegacy,
         });
       } catch (err) {
@@ -367,7 +383,7 @@ chrome.runtime.onMessage.addListener((msg: IncomingMessage, _sender, sendRespons
             updated: 0,
             total: 0,
             generated: 0,
-            message: "Nenhuma palavra no pool para este idioma",
+            message: "Nenhuma palavra em aprendizado neste idioma",
           });
           return;
         }

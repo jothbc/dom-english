@@ -13,5 +13,8 @@
     "@types/chrome": "^0.0.287",
     "esbuild": "^0.24.2",
     "typescript": "^5.7.2"
+  },
+  "dependencies": {
+    "cmu-pronouncing-dictionary": "^3.0.0"
   }
 }

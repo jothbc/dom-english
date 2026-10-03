@@ -14,15 +14,15 @@ import {
   THEME_PACK_WORD_COUNT,
 } from "./types.js";
 import { acceptLearnerPhonetic } from "./phonetic.js";
+import { respellEnglish } from "./respell.js";
 
 const DEFAULT_TIMEOUT_MS = 90_000;
-/** One 100-pair JSON response on a local 8B model. */
-const THEME_GENERATION_TIMEOUT_MS = 6 * 60_000;
-/**
- * Caps the reply. 100 pairs with examples run past 8k tokens and the JSON
- * is cut mid-array. Context length stays the Modelfile value.
- */
-const THEME_GENERATION_NUM_PREDICT = 16384;
+/** Words-only JSON for one theme pack. Context length stays the Modelfile value. */
+const THEME_WORDS_TIMEOUT_MS = 4 * 60_000;
+const THEME_WORDS_NUM_PREDICT = 6144;
+/** Usage sentences, one focused call per chunk of pairs. */
+const EXAMPLE_BATCH = 25;
+const EXAMPLE_NUM_PREDICT = 4096;
 
 export class OllamaError extends Error {
   constructor(message: string) {
@@ -474,12 +474,9 @@ export async function generateThemePackBatch(opts: {
         .join("\n")}\n\n`
     : "";
 
-  const learner = learnerLangName(opts.langFrom);
-  const target = targetLangName(opts.langTo);
-  const phoneticExamples = phoneticPromptExamples();
   const system = `You help language learners practice vocabulary by theme and CEFR level.
 Output JSON only with this exact shape:
-{"pairs":[{"term":"desistir","translation":"give up","phonetic":"guiv âp","example":"I will not give up today."}]}
+{"pairs":[{"term":"desistir","translation":"give up"}]}
 
 Rules:
 - Theme focus: only vocabulary that fits the user's theme
@@ -491,15 +488,7 @@ Rules:
 - Mix the set: about half single concrete words (car, bus), about half chunks of 2–4 words that need company (phrasal verbs, collocations, fixed frames)
 - term = the source-language word or chunk (1–5 words) in "${opts.langFrom}" that can appear on a web page. No full sentence. No period, question mark, or exclamation mark.
 - translation = the equivalent word or chunk (1–6 words) in "${opts.langTo}". No full sentence and no . ! ?
-- example = ONE short spoken sentence in ${target} that contains the translation chunk exactly as written. Not a definition. Under 15 words. This sentence is not the page match.
-- phonetic = how the TRANSLATION chunk sounds, respelt with ordinary ${learner} letters. Phonetic covers the chunk only, never the example sentence.
-  - Think: "termo PT é portão, translation EN é gate → phonetic is gueit"
-  - phonetic is NEVER the ${learner} term, NEVER a styled copy of "term" (portão→pörtão is WRONG)
-  - NEVER IPA, never slash notation (/…/)
-  - NEVER copy the translation with only accent marks (volume→volumë is WRONG)
-  - NEVER use the ${learner} pronunciation of a cognate; encode the ${target} sound
-  - Spell every word of the translation, left to right. Do not cap the chunk at a few syllables.
-${phoneticExamples}
+- No phonetic, no example sentence, no extra fields
 - Return exactly ${wordCount} useful NEW pairs (no proper names as terms)
 - Do not repeat any source term from the stored list above
 - Prefer variety; avoid near-duplicates of excluded terms
@@ -509,25 +498,115 @@ ${phoneticExamples}
   const user = `${excludeBlock}Learning theme: "${theme}"
 CEFR level: ${level}
 Language pair: ${opts.langFrom} → ${opts.langTo} (learner speaks ${opts.langFrom}; learning ${opts.langTo})
-Each item is a word or a short chunk, plus one ${target} example sentence that contains "translation" exactly.
-Phonetic = sound of "translation" only, in ${opts.langFrom} letters (gate→gueit, give up→guiv âp, to leverage→tu lé-vê-ridj). Never reuse "term" as phonetic.
-Generate ${wordCount} new items that are not in the stored list.`;
+Generate ${wordCount} new term/translation pairs that are not in the stored list.`;
 
   const parsed = await chatJson({
     config: opts.config,
     system,
     user,
-    timeoutMs: opts.timeoutMs ?? THEME_GENERATION_TIMEOUT_MS,
+    timeoutMs: opts.timeoutMs ?? THEME_WORDS_TIMEOUT_MS,
     temperature: 0.5,
-    numPredict: THEME_GENERATION_NUM_PREDICT,
+    numPredict: THEME_WORDS_NUM_PREDICT,
   });
 
   return parsePairs(parsed.pairs, wordCount);
 }
 
+function pairMatchKey(term: string, translation: string): string {
+  return `${term.trim().toLowerCase()}::${translation.trim().toLowerCase()}`;
+}
+
 /**
- * One Ollama call for a full theme pack.
- * Stored terms are sent in the prompt and filtered again before save.
+ * One short target-language sentence per pair. Does not invent new words.
+ */
+export async function generateExamplesForPairs(opts: {
+  config: LlmConfig;
+  langTo: string;
+  pairs: Array<{ term: string; translation: string }>;
+  timeoutMs?: number;
+}): Promise<Array<{ term: string; translation: string; example: string }>> {
+  const input = opts.pairs.filter(
+    (p) => p.term.trim() && p.translation.trim()
+  );
+  if (!input.length) return [];
+
+  const target = targetLangName(opts.langTo);
+  const out: Array<{ term: string; translation: string; example: string }> =
+    [];
+
+  for (let i = 0; i < input.length; i += EXAMPLE_BATCH) {
+    const batch = input.slice(i, i + EXAMPLE_BATCH);
+    const listed = batch
+      .map(
+        (p, idx) =>
+          `${idx + 1}. term="${p.term}" translation="${p.translation}"`
+      )
+      .join("\n");
+    const system = `You write one short example sentence per vocabulary pair.
+Output JSON only:
+{"items":[{"term":"desistir","translation":"give up","example":"I will not give up today."}]}
+
+Rules:
+- example = ONE spoken sentence in ${target}
+- The sentence must contain "translation" exactly as written
+- Not a definition. Under 15 words. No extra fields
+- Return one item per input pair (same term + translation)
+- No markdown outside JSON
+/no_think`;
+    const user = `Language of each example: ${target}
+Pairs:
+${listed}`;
+
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = await chatJson({
+        config: opts.config,
+        system,
+        user,
+        timeoutMs: opts.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+        temperature: 0.4,
+        numPredict: EXAMPLE_NUM_PREDICT,
+      });
+    } catch {
+      continue;
+    }
+
+    const items = Array.isArray(parsed.items)
+      ? parsed.items
+      : Array.isArray(parsed.pairs)
+        ? parsed.pairs
+        : [];
+    const byKey = new Map<string, string>();
+    for (const item of items) {
+      if (!item || typeof item !== "object") continue;
+      const o = item as Record<string, unknown>;
+      const term = String(o.term ?? o.pt ?? "").trim();
+      const translation = String(
+        o.translation ?? o.en ?? o.target ?? ""
+      ).trim();
+      const example = parseExample(
+        o.example ?? o.sentence ?? o.context,
+        translation
+      );
+      if (!term || !translation || !example) continue;
+      byKey.set(pairMatchKey(term, translation), example);
+    }
+    for (const p of batch) {
+      const example = byKey.get(pairMatchKey(p.term, p.translation));
+      if (!example) continue;
+      out.push({ term: p.term, translation: p.translation, example });
+    }
+  }
+
+  return out;
+}
+
+export type ThemePackStep = "words" | "examples" | "phonetics";
+
+/**
+ * Three Ollama passes: pairs, then example sentences, then phonetics.
+ * Stored terms are sent in the first prompt and filtered again before save.
+ * Later passes reuse the model already loaded by the first call.
  */
 export async function generateThemePack(opts: {
   config: LlmConfig;
@@ -538,6 +617,7 @@ export async function generateThemePack(opts: {
   excludeTerms?: string[];
   targetCount?: number;
   timeoutMs?: number;
+  onProgress?: (step: ThemePackStep) => void;
 }): Promise<ThemePack> {
   const target = Math.min(
     MAX_THEME_WORDS,
@@ -547,6 +627,7 @@ export async function generateThemePack(opts: {
     (opts.excludeTerms ?? []).map(normalizeExcludeTerm).filter(Boolean)
   );
 
+  opts.onProgress?.("words");
   const batch = await generateThemePackBatch({
     config: opts.config,
     theme: opts.theme,
@@ -563,12 +644,59 @@ export async function generateThemePack(opts: {
     const key = normalizeExcludeTerm(p.term);
     if (!key || blocked.has(key)) continue;
     blocked.add(key);
-    accepted.push(p);
+    accepted.push({ term: p.term, translation: p.translation });
     if (accepted.length >= target) break;
   }
 
   if (!accepted.length) {
     throw new OllamaError("Model returned no new vocabulary for this theme");
+  }
+
+  opts.onProgress?.("examples");
+  const examples = await generateExamplesForPairs({
+    config: opts.config,
+    langTo: opts.langTo,
+    pairs: accepted.map((p) => ({
+      term: p.term,
+      translation: p.translation,
+    })),
+    timeoutMs: opts.timeoutMs,
+  });
+  const exampleByKey = new Map(
+    examples.map((item) => [
+      pairMatchKey(item.term, item.translation),
+      item.example,
+    ])
+  );
+  for (const pair of accepted) {
+    const example = exampleByKey.get(
+      pairMatchKey(pair.term, pair.translation)
+    );
+    if (example) pair.example = example;
+  }
+
+  opts.onProgress?.("phonetics");
+  const phonetics = await generatePhoneticsForPairs({
+    config: opts.config,
+    langFrom: opts.langFrom,
+    langTo: opts.langTo,
+    pairs: accepted.map((p) => ({
+      term: p.term,
+      translation: p.translation,
+    })),
+    timeoutMs: opts.timeoutMs,
+  });
+  const phoneticByKey = new Map(
+    phonetics.map((item) => [
+      pairMatchKey(item.term, item.translation),
+      item.phonetic,
+    ])
+  );
+  for (const pair of accepted) {
+    const phonetic = phoneticByKey.get(
+      pairMatchKey(pair.term, pair.translation)
+    );
+    if (phonetic) pair.phonetic = phonetic;
   }
 
   return { pairs: accepted };
@@ -592,14 +720,30 @@ export async function generatePhoneticsForPairs(opts: {
   );
   if (!input.length) return [];
 
+  const out: Array<{ term: string; translation: string; phonetic: string }> =
+    [];
+  const pending: Array<{ term: string; translation: string }> = [];
+  for (const pair of input) {
+    const spelled = respellEnglish(pair.translation);
+    const phonetic = parsePhonetic(spelled, pair.translation, pair.term);
+    if (phonetic) {
+      out.push({
+        term: pair.term,
+        translation: pair.translation,
+        phonetic,
+      });
+    } else {
+      pending.push(pair);
+    }
+  }
+  if (!pending.length) return out;
+
   const learner = learnerLangName(opts.langFrom);
   const target = targetLangName(opts.langTo);
   const phoneticExamples = phoneticPromptExamples();
-  const out: Array<{ term: string; translation: string; phonetic: string }> =
-    [];
 
-  for (let i = 0; i < input.length; i += PHONETIC_REFRESH_BATCH) {
-    const batch = input.slice(i, i + PHONETIC_REFRESH_BATCH);
+  for (let i = 0; i < pending.length; i += PHONETIC_REFRESH_BATCH) {
+    const batch = pending.slice(i, i + PHONETIC_REFRESH_BATCH);
     const listed = batch
       .map(
         (p, idx) =>
@@ -628,13 +772,18 @@ Write how each TRANSLATION sounds in ${opts.langFrom} letters (English word → 
 Words:
 ${listed}`;
 
-    const parsed = await chatJson({
-      config: opts.config,
-      system,
-      user,
-      timeoutMs: opts.timeoutMs,
-      temperature: 0.25,
-    });
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = await chatJson({
+        config: opts.config,
+        system,
+        user,
+        timeoutMs: opts.timeoutMs,
+        temperature: 0.25,
+      });
+    } catch {
+      continue;
+    }
 
     const items = Array.isArray(parsed.items)
       ? parsed.items

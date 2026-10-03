@@ -72,6 +72,15 @@ function setStatus(msg: string): void {
   statusMsgEl.textContent = msg;
 }
 
+chrome.runtime.onMessage.addListener((msg) => {
+  if (
+    msg?.type === "dom-english-generate-progress" &&
+    typeof msg.message === "string"
+  ) {
+    setStatus(msg.message);
+  }
+});
+
 const STATUS_BUTTONS: Array<{ key: WordStatus; label: string }> = [
   { key: "learning", label: "Learning" },
   { key: "learned", label: "Learned" },
@@ -308,7 +317,7 @@ async function requestThemePack(): Promise<void> {
   await persistLlm();
   await setLearningTheme(themeInputEl.value);
   setStatus(
-    `Gerando ${THEME_PACK_WORD_COUNT} palavras novas (pode levar alguns minutos)…`
+    `1/3 Gerando ${THEME_PACK_WORD_COUNT} palavras…`
   );
   generateThemeBtn.disabled = true;
 
@@ -321,6 +330,8 @@ async function requestThemePack(): Promise<void> {
       skipped?: number;
       total?: number;
       generated?: number;
+      examples?: number;
+      phonetics?: number;
       replacedLegacy?: boolean;
       error?: string;
     };
@@ -333,7 +344,7 @@ async function requestThemePack(): Promise<void> {
       ? "Pool antigo deste idioma substituído. "
       : "";
     setStatus(
-      `${lead}Pronto: +${res.pairs ?? 0} novas (pool: ${res.total ?? "—"}; ignoradas: ${res.skipped ?? 0})`
+      `${lead}Pronto: +${res.pairs ?? 0} novas (frases ${res.examples ?? 0}, fonética ${res.phonetics ?? 0}, pool: ${res.total ?? "—"})`
     );
     await refreshAll();
   } catch {

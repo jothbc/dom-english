@@ -463,7 +463,8 @@ export async function listWordsNeedingPhonetic(): Promise<
 }
 
 /**
- * All customWords for active lang (force full phonetic refresh).
+ * Custom words still in study for the active language.
+ * Learned items are left untouched.
  */
 export async function listWordsForPhoneticRefresh(): Promise<
   Array<{ term: string; translation: string }>
@@ -471,7 +472,11 @@ export async function listWordsForPhoneticRefresh(): Promise<
   const data = await loadStorage();
   const langFrom = data.activeLangPair.from;
   return data.customWords
-    .filter((w) => (w.langFrom ?? "pt").toLowerCase() === langFrom)
+    .filter((w) => {
+      if ((w.langFrom ?? "pt").toLowerCase() !== langFrom) return false;
+      const status = data.wordStates[w.id] ?? w.status ?? "learning";
+      return status === "learning" || status === "reinforce";
+    })
     .map((w) => ({ term: w.pt, translation: w.en }));
 }
 
